@@ -58,7 +58,7 @@ input[type=number]{width:84px}
 pre{margin:0;max-height:320px;overflow:auto;font-size:12px;background:var(--btn);padding:10px;border-radius:10px;white-space:pre-wrap}
 #toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--bad);color:#fff;padding:8px 14px;border-radius:10px;display:none;max-width:90vw}
 .hint{color:var(--muted);font-size:13px;margin:8px 0 0}
-.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start}
+.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start;margin-bottom:14px}
 .top .card{margin-bottom:0}
 .cam{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:4/3}
 .cam img{width:100%;height:100%;object-fit:contain;display:block}
@@ -86,7 +86,7 @@ pre{margin:0;max-height:320px;overflow:auto;font-size:12px;background:var(--btn)
 </header>
 
 <main>
-  <div class="top" style="margin-bottom:14px">
+  <div class="top">
   <div class="card" id="camCard">
     <h2>Camera <span id="camDev" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h2>
     <div class="cam"><img id="cam" alt="Arm camera"><p id="camMsg">Starting camera…</p></div>
@@ -117,7 +117,7 @@ pre{margin:0;max-height:320px;overflow:auto;font-size:12px;background:var(--btn)
       <label>Acceleration <input type="range" id="acc" min="5" max="120" step="5" value="20" style="width:120px;height:auto"> <output id="accV">20</output></label>
     </div>
     <div id="sliders"></div>
-    <p class="hint">Sliders follow the arm while you are not dragging. Ranges are deliberately limited around the home pose; edit <code>SERVOS</code> in index.html to widen them.</p>
+    <p class="hint">Sliders follow the arm while you are not dragging. Ranges are deliberately limited around the home pose and enforced by the server; edit <code>SERVO_LIMITS</code> in server.py to widen them.</p>
   </section>
 
   <section id="tab-coords" class="card" hidden>
@@ -151,7 +151,7 @@ pre{margin:0;max-height:320px;overflow:auto;font-size:12px;background:var(--btn)
       <label>Pitch ° <input type="number" id="gp" step="0.1"></label>
       <label>Roll <input type="number" id="gr"></label>
       <label>Claw <input type="number" id="gc"></label>
-      <label>Time ms <input type="number" id="gt" value="2000"></label>
+      <label>Time ms <input type="number" id="gt" value="2000" min="500" max="10000" step="100"></label>
       <button id="fill">Use current</button>
       <button class="primary" id="go">Go</button>
     </div>
@@ -165,32 +165,35 @@ pre{margin:0;max-height:320px;overflow:auto;font-size:12px;background:var(--btn)
 <div id="toast"></div>
 
 <script>
-// Servo slider definitions: [id, name, part, min, max]
+// Servo sliders: [id, name, part]. Ranges come from the server (SERVO_LIMITS in server.py).
 const SERVOS = [
-  [1, "Servo 1", "Base rotation", 800, 3300],
-  [2, "Servo 2", "Shoulder",      1800, 3300],
-  [3, "Servo 3", "Elbow",          800, 2200],
-  [4, "Servo 4", "Wrist pitch",   1300, 2800],
-  [5, "Servo 5", "Wrist roll",     800, 3300],
-  [6, "Servo 6", "Gripper",       1100, 2100],
+  [1, "Servo 1", "Base rotation"],
+  [2, "Servo 2", "Shoulder"],
+  [3, "Servo 3", "Elbow"],
+  [4, "Servo 4", "Wrist pitch"],
+  [5, "Servo 5", "Wrist roll"],
+  [6, "Servo 6", "Gripper"],
 ];
 const $ = id => document.getElementById(id);
-let state = null, dragging = {}, lastSent = {};
+let state = null, dragging = {}, lastSent = {}, limitsSet = false;
+// When the server runs beyond localhost it prints a URL with ?token=...; send it along.
+const TOKEN = new URLSearchParams(location.search).get("token");
+const AUTH = TOKEN ? {"X-Token": TOKEN} : {};
 
 function toast(msg){ const t=$("toast"); t.textContent=msg; t.style.display="block"; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display="none",3500); }
 async function cmd(body){
   try{
-    const r = await fetch("/api/cmd",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const r = await fetch("/api/cmd",{method:"POST",headers:{"Content-Type":"application/json",...AUTH},body:JSON.stringify(body)});
     const j = await r.json(); if(!j.ok) toast(j.error||"command failed");
   }catch(e){ toast("server not reachable"); }
 }
 
 // ---- sliders ----
 const sl = $("sliders");
-for (const [id,name,part,min,max] of SERVOS){
+for (const [id,name,part] of SERVOS){
   const row = document.createElement("div"); row.className="srow";
   row.innerHTML = `<label>${name}<small>${part}</small></label>
-    <input type="range" min="${min}" max="${max}" step="1" id="s${id}">
+    <input type="range" min="0" max="4095" step="1" id="s${id}" disabled>
     <output id="o${id}">–</output>`;
   sl.appendChild(row);
   const r = row.querySelector("input");
@@ -220,7 +223,7 @@ document.querySelectorAll("[data-incr]").forEach(b=>{
   b.onclick=()=>incr(axis,+sign);
 });
 document.addEventListener("keydown",e=>{
-  if($("tab-coords").hidden || e.target.tagName==="INPUT") return;
+  if($("tab-coords").hidden || ["INPUT","SELECT","TEXTAREA"].includes(e.target.tagName)) return;
   const m={ArrowUp:["dx",1],ArrowDown:["dx",-1],ArrowLeft:["dy",1],ArrowRight:["dy",-1],PageUp:["dz",1],PageDown:["dz",-1]}[e.key];
   if(m){ e.preventDefault(); if(!e.repeat) incr(...m); }
 });
@@ -238,28 +241,36 @@ for (const k of ["speed","acc"]){
 }
 
 // ---- camera: fetch one JPEG at a time (robust against dropped connections) ----
-const cam=$("cam"); let camUrl=null;
+// Paused while the tab is hidden, so the server can release the camera.
+const cam=$("cam"); let camUrl=null, camTimer=null, camOn=true, camBusy=false;
 async function camLoop(){
-  let wait=70;
+  camTimer=null; if(camBusy) return; camBusy=true; let wait=70;
   try{
-    const r=await fetch("/camera.jpg?t="+Date.now(),{cache:"no-store"});
+    const r=await fetch("/camera.jpg?t="+Date.now(),{cache:"no-store",headers:AUTH});
     if(r.ok){
       const url=URL.createObjectURL(await r.blob());
       cam.src=url; if(camUrl) URL.revokeObjectURL(camUrl); camUrl=url;
       $("camMsg").hidden=true;
     } else {
       const j=await r.json().catch(()=>({}));
+      if(j.error==="camera disabled"){ camOn=false; camBusy=false; $("camCard").hidden=true; return; }
       $("camMsg").hidden=false; $("camMsg").textContent=j.error||"No camera picture"; wait=1500;
     }
   }catch(e){ $("camMsg").hidden=false; $("camMsg").textContent="Server not reachable"; wait=2000; }
-  if(!$("camCard").hidden) setTimeout(camLoop, document.hidden?1000:wait);
+  camBusy=false;
+  if(camOn && !document.hidden && !camTimer) camTimer=setTimeout(camLoop, wait);
 }
+document.addEventListener("visibilitychange",()=>{ if(camOn && !document.hidden && !camTimer) camLoop(); });
 camLoop();
 
 // ---- live state ----
 async function poll(){
   try{
-    const r=await fetch("/api/state"); state=await r.json();
+    const r=await fetch("/api/state",{headers:AUTH});
+    if(r.status===403){ $("dot").className="dot"; $("conn").textContent="forbidden (token?)"; setTimeout(poll,2000); return; }
+    state=await r.json();
+    if(!limitsSet && state.limits){ limitsSet=true;
+      for(const [id] of SERVOS){ const [lo,hi]=state.limits.servo[id]; const el=$("s"+id); el.min=lo; el.max=hi; el.disabled=false; } }
     const dot=$("dot");
     dot.className="dot"+(state.ready?" ok":state.connected?" warn":"");
     $("conn").textContent=state.ready?"connected":state.connected?"booting…":"no USB";
@@ -267,9 +278,12 @@ async function poll(){
     $("mode").textContent="BT: "+(state.bt_mode||"–");
     $("fw").textContent="fw "+(state.firmware||"–");
     const c=state.camera||{};
-    if(!c.enabled){ $("camCard").hidden=true; }
-    else { $("camDev").textContent=c.device?"· "+c.device:""; }
-    document.querySelectorAll("button:not(.tabs button)").forEach(b=>{ if(b.id!=="fill") b.disabled=!state.ready; });
+    if(!c.enabled){ camOn=false; $("camCard").hidden=true; }
+    else $("camDev").textContent=c.device?"· "+c.device:"";
+    // Movement needs a live arm; torque buttons only need the serial port (emergency release).
+    document.querySelectorAll("button:not(.tabs button)").forEach(b=>{
+      if(b.id==="fill") return;
+      b.disabled = (b.id==="torqueOff"||b.id==="torqueOn") ? !state.connected : !state.ready; });
     if(state.pose){ const p=state.pose;
       $("px").textContent=p.x; $("py").textContent=p.y; $("pz").textContent=p.z;
       $("pp").textContent=p.pitch.toFixed(1); $("pr").textContent=p.roll; $("pc").textContent=p.claw; }
@@ -279,7 +293,7 @@ async function poll(){
     });
     if(!$("tab-log").hidden){ const L=$("log"); const atEnd=L.scrollTop+L.clientHeight>=L.scrollHeight-5;
       L.textContent=state.log.join("\n"); if(atEnd) L.scrollTop=L.scrollHeight; }
-  }catch(e){ $("dot").className="dot"; $("conn").textContent="server offline"; }
+  }catch(e){ $("dot").className="dot"; $("conn").textContent="server offline"; $("torqueOff").disabled=true; }
   setTimeout(poll,200);
 }
 poll();

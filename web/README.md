@@ -11,54 +11,93 @@ python3 web/server.py          # auto-detects the CH340 port
 # open http://localhost:8000
 ```
 
-Options: `--port /dev/cu.wchusbserial…` to pick the port, `--camera` to pick the
-camera (`auto`, `off`, an index or `/dev/videoN`), `--http 8001` for
-another web port, `--host 0.0.0.0` to allow phones/tablets on the LAN (anyone
-on that network can then move the arm).
+Options: `--port /dev/cu.wchusbserial…` to pick the port, `--camera` to pick
+the camera (`auto`, `off`, an index or `/dev/videoN`), `--http 8001` for
+another web port. `--host 0.0.0.0` allows phones/tablets on the LAN: the server
+then prints a URL with a random token, and only requests carrying that token
+are accepted. Anyone who has the URL can move the arm and see the camera.
 
 Features:
 - live pose (X/Y/Z/pitch/roll/claw) from the arm's status stream, battery voltage,
-  Bluetooth mode (BLE app / PS3 controller)
-- **Slider control**: one slider per servo (raw position, 0-4095), with servo
-  speed and acceleration controls (default slow: speed 300, acceleration 20)
+  Bluetooth mode (BLE app / PS3 controller), controller firmware version
+- **Slider control**: one slider per servo (raw position), with servo speed and
+  acceleration controls (default slow: speed 300 ≈ 26°/s, acceleration 20)
 - **Coordinate control**: X/Y/Z/pitch/roll/claw step buttons (arrow keys and
   PgUp/PgDn work too) and a "go to position" form
 - **Home**: returns to the pose the arm had when the server started
 - **Release torque / Torque on**: all servos limp or holding (cmd 98). Hold
-  the arm before releasing: it falls.
+  the arm before releasing: it falls. These buttons work whenever the serial
+  port is open, even if the arm's status stream has stopped.
 - **Log**: the firmware's debug output
-- **Camera**: live view from a USB camera (MJPEG at `/camera.mjpg`), if OpenCV
-  is installed. `auto` picks the first USB camera that is not a built-in laptop
-  camera on Linux; on macOS it uses index 0 (often the built-in camera, so pass
-  `--camera 1`). The camera is opened only while the page is open and released
-  a few seconds after.
+- **Camera**: live view from a USB camera if OpenCV is installed. The page
+  fetches one JPEG at a time from `/camera.jpg` (about 14 per second) and pauses
+  while its tab is hidden; `/camera.mjpg` is an MJPEG stream for other clients.
+  The camera is opened only while someone is viewing and released about 5 s
+  after. `--camera auto` on Linux picks the first capture device whose name
+  doesn't look built in (best effort: a USB webcam with another name can still
+  be picked, so pass `--camera /dev/videoN` to be sure). On macOS and Windows
+  `auto` leaves the camera off, so the built-in camera is never opened by
+  accident: pass `--camera 1` (or another index).
 
-Notes:
-- The arm needs about 8 s after the server starts before it takes commands
-  (the dot turns green).
-- Sliders write servo positions directly, which bypasses the firmware's limits.
-  Their ranges are limited conservatively in `SERVOS` in `index.html`; the limits
-  have not been tested on the arm.
-- Step buttons send absolute moves (cmd 0x08) from the last target. The
-  relative-move command (0x32) did not move the arm as we read the wiki
-  (a "+10 mm Z" step moved it forward and down), so it is not used.
-- Coordinate moves default to 1 s per step, 2 s for "go to", 2.5 s for Home.
-- Servo writes set acceleration (register 0x29) and goal speed (0x2E) before
-  each position (0x2A); torque is cmd 98. Both are from Hiwonder's
-  [lerobot-nexarm driver](https://github.com/Hiwonder/lerobot-nexarm/blob/main/src/lerobot/motors/nexarm/nexarm.py).
-  The other commands follow the wiki's
-  [serial protocol section](https://wiki.hiwonder.com/projects/NexArm/en/esp32-version/docs/3_Motion_Control.html).
-- Only one program can use the serial port at a time.
+## Safety
 
-API (used by the page): `GET /api/state`, `POST /api/cmd` with JSON
-`{"type": "servo", "id": 1, "pos": 2048}`, `{"type": "incr", "dx": 10, "ms": 500}`,
-`{"type": "goto", "x": 134, "y": 0, "z": 280, "pitch": 0, "roll": 0, "claw": -54, "ms": 1500}`,
+- **Starts slow.** Each servo write sets acceleration and goal speed first; both
+  are adjustable but never 0 (0 means unlimited). Coordinate moves take
+  0.5-10 s (clamped on the server); defaults are 1 s per step, 2 s for "go to",
+  2.5 s for Home.
+- **Limits on the server.** Servo positions are clamped to `SERVO_LIMITS` and
+  coordinate targets outside `COORD_LIMITS` are rejected (both in `server.py`;
+  the page reads them from `/api/state`). These are conservative guesses around
+  the home pose and **have not been tested against the arm's hard stops**.
+  Sliders write servo positions directly, which bypasses the firmware's own limits.
+- **Only this page can drive the arm.** The API accepts only JSON requests whose
+  `Host` (and `Origin`, if sent) is this server on localhost, so other websites
+  open in the browser cannot send commands or read state (cross-site requests,
+  DNS rebinding); the same applies to the camera endpoints. Beyond localhost a
+  start-up token is required instead.
+- If the serial port drops, the server reopens it, which reboots the arm; the
+  log says so.
+- Ctrl+C stops the server; the arm keeps its last state (torque stays as it was).
+
+## Protocol notes
+
+| Fact | Source |
+|---|---|
+| Frame format, checksum, cmds 0x01, 0x02, 0x08, 0x09, 0x0B, servo register 0x2A | wiki [section 3.3](https://wiki.hiwonder.com/projects/NexArm/en/esp32-version/docs/3_Motion_Control.html); packets checked against its examples in `server.py` |
+| Torque cmd 98; registers 0x29 acceleration (0-254), 0x2E goal speed (0-3400) | Hiwonder's [lerobot-nexarm driver](https://github.com/Hiwonder/lerobot-nexarm/blob/main/src/lerobot/motors/nexarm/nexarm.py) |
+| Opening the port reboots the arm; ~8 s until it answers | measured on our arm |
+| Unasked status frame `FF FF FF 1A 0B` + 12 × int16 (X, Y, Z, pitch in 0.1°, roll, claw, servos 1-6) | measured on our arm; the wiki documents only the X/Y/Z part |
+| 0x08 pitch unit is 0.1° | measured on our arm |
+
+"Measured on our arm": boot log servo firmware 1.0.2; controller firmware not
+recorded yet (the page shows it once read with cmd 0x01).
+
+Step buttons send absolute moves (0x08) from the last target. The relative
+move (0x32), sent as dX, dY, dZ, dPitch, dRoll, dClaw, did not move the arm as
+expected; it may use 0x08's pitch-first order (not yet retested), so it is not used.
+
+## API
+
+Used by the page: `GET /api/state`, `POST /api/cmd` with JSON
+`{"type": "servo", "id": 1, "pos": 2048}`, `{"type": "incr", "dx": 10, "ms": 1000}`,
+`{"type": "goto", "x": 134, "y": 0, "z": 280, "pitch": 0, "roll": 0, "claw": -54, "ms": 2000}`,
 `{"type": "home"}`, `{"type": "beep"}`, `{"type": "torque", "on": false}`,
 `{"type": "motion", "speed": 300, "acc": 20}`.
+Send `Content-Type: application/json`, and `X-Token: <token>` beyond localhost.
 
-Tested on Linux (Ubuntu 22.04, Python 3.10, pyserial 3.5); the arm's boot log
-reports servo firmware 1.0.2 (the page shows the controller firmware version).
-Tested on the arm: live pose, battery, beep, X/Y/Z/claw steps, base servo
-slider, Home. Not yet tested on the arm: the speed/acceleration settings, torque
-release/on, slider range limits. Camera tested on Linux with a 640x480 UVC camera (about 21 fps through the
-page's stream, unplug/replug recovers). Not tested on macOS.
+## Tested
+
+- On the arm (Linux, Ubuntu 22.04, Python 3.10, pyserial 3.5; servo firmware
+  1.0.2), with an earlier version of this code: live pose, battery, beep,
+  X/Y/Z/claw steps, base servo slider, Home.
+- Against a simulated arm on a pseudo-terminal: request checks (foreign Host or
+  Origin, non-JSON, token), clamping and rejection of moves, acceleration and
+  speed sent before each servo position, torque release while the status
+  stream is stalled.
+- Camera, on Linux with a 640×480 UVC camera: auto-detection skipped the
+  built-in camera; `/camera.jpg` gave the first frame after 0.5 s, then about
+  14 per second; the device was free again after the viewer left; replugging
+  recovered.
+- **Not yet tested on the arm:** speed/acceleration registers, torque release/on,
+  slider range limits. Not tested on macOS.
+- Only one program can use the serial port at a time.
