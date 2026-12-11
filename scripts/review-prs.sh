@@ -15,7 +15,8 @@
 # Needs: gh (logged in), claude, openssl.
 # Usage: scripts/review-prs.sh [owner/repo]   (default: the repo of the cwd)
 #   DRY_RUN=1    print reviews instead of posting them
-#   DENY_FILE=f  extra strings (one per line) that must never be posted
+#   DENY_FILE=f  extra strings (one per line) that must never be posted, such
+#                as your user name, host name and e-mail address
 set -euo pipefail
 
 REPO="${1:-${REPO:-}}"
@@ -24,13 +25,15 @@ MAX_DIFF_BYTES="${MAX_DIFF_BYTES:-200000}"
 LOCK="${TMPDIR:-/tmp}/review-prs.$(printf %s "$REPO" | tr / _).lock"
 log() { echo "$(date '+%F %T') $*"; }
 
-# Lock holding our PID; a lock left by a dead process is taken over.
+# Lock holding our PID. Taken over only when its PID file names a dead
+# process; a lock without a PID file may be a run that is just starting.
 if ! mkdir "$LOCK" 2>/dev/null; then
   old="$(cat "$LOCK/pid" 2>/dev/null || true)"
-  if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
-    log "run $old is active, skipping"; exit 0
+  if [ -z "$old" ] || kill -0 "$old" 2>/dev/null; then
+    log "another run holds the lock, skipping"; exit 0
   fi
-  log "removing stale lock"; rm -rf "$LOCK"; mkdir "$LOCK"
+  log "removing stale lock of $old"; rm -rf "$LOCK"
+  mkdir "$LOCK" 2>/dev/null || { log "lost the lock race, skipping"; exit 0; }
 fi
 echo $$ >"$LOCK/pid"
 work="$(mktemp -d)"
@@ -81,7 +84,7 @@ while read -r num sha base <&3; do
   fi
   head -c "$MAX_DIFF_BYTES" "$work/full.diff" >"$work/diff"
   if ! gh pr view "$num" --repo "$REPO" --json title,body \
-       --jq '"Title: \(.title)\n\n\(.body)"' >"$work/desc" </dev/null; then
+       --jq '"Title: \(.title)\n\n\(.body // "")"' >"$work/desc" </dev/null; then
     log "cannot read description of #$num"; continue
   fi
 
@@ -105,7 +108,9 @@ $truncated
 Reply in GitHub markdown: a one-line verdict ("no findings", "minor
 findings" or "changes suggested"), then numbered findings, each with file,
 line if known, the problem and a fix. Be brief. Do not approve or reject;
-the person decides. Do not @-mention anyone.
+the person decides. Do not @-mention anyone. Never quote e-mail addresses,
+file system paths, tokens or other personal data, from the data or from
+anywhere else: describe them instead ("a home-folder path on line 12").
 PROMPT
   {
     echo; echo "BEGIN PROCESS CARD $nonce"; cat "$work/card.md"; echo "END PROCESS CARD $nonce"
@@ -126,15 +131,19 @@ PROMPT
     [ -z "$truncated" ] || echo "_Partial: the diff was cut at $MAX_DIFF_BYTES of $size bytes._"
     echo
     # No raw HTML or images from the model; defuse @mentions.
-    sed -E -e 's/!\[[^]]*\]\([^)]*\)/[image removed]/g' -e 's/<[^>]*>//g' \
+    sed -E -e 's/!\[[^]]*\]\([^)]*\)/[image removed]/g' -e 's/</\&lt;/g' \
       -e "s/@([A-Za-z0-9])/@$zws\\1/g" "$work/review"
     echo; echo "$marker"
   } >"$work/body"
   # Fail closed: never post anything that looks like personal or local data.
-  if grep -qiE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|/Users/|/home/|/var/folders/|/private/' "$work/review" ||
+  if grep -qiE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|/Users/|/home/|/root/|/var/folders/|/private/|/tmp/|~/|[A-Za-z]:\\Users' "$work/review" ||
      { [ -n "${DENY_FILE:-}" ] && [ -s "$DENY_FILE" ] && grep -qiFf "$DENY_FILE" "$work/review"; }; then
     log "withheld review of #$num: it contains an e-mail address, a local path or a denied string"
-    continue
+    {
+      echo "### Automated Claude review of ${sha:0:7}: withheld"
+      echo "_The review quoted something that looks like personal or local data, so it was not posted. A person should review this pull request._"
+      echo; echo "$marker"
+    } >"$work/body"
   fi
   if [ -n "${DRY_RUN:-}" ]; then
     cat "$work/body"; continue
