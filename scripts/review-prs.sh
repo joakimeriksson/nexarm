@@ -28,6 +28,9 @@ log() { echo "$(date '+%F %T') $*"; }
 # post NUM SHA FILE: a comment review tied to the exact commit reviewed.
 post() {
   if [ -n "${DRY_RUN:-}" ]; then cat "$3"; return 0; fi
+  if [ "$(cat "$LOCK/pid" 2>/dev/null)" != "$$" ]; then
+    log "lock taken over by another run, not posting on #$1"; return 0
+  fi
   if gh api -X POST "repos/$REPO/pulls/$1/reviews" -F "body=@$3" \
        -f event=COMMENT -f "commit_id=$2" </dev/null >/dev/null; then
     log "posted review on #$1"
@@ -36,24 +39,33 @@ post() {
   fi
 }
 
-# Lock holding our PID. Taken over only when its PID file names a dead
-# process; a lock without a PID file may be a run that is just starting.
+# Lock holding our PID. Taken over when its PID is dead, or when the lock has
+# not been touched for 60 minutes (kill -0 can be fooled by a reused PID).
+# A run touches the lock before each pull request (normally well under a
+# minute each), and an overrun run neither posts nor continues. A lock without a PID file may be a run
+# that is just starting.
 if ! mkdir "$LOCK" 2>/dev/null; then
   old="$(cat "$LOCK/pid" 2>/dev/null || true)"
-  if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
+    log "lock of ${old:-unknown} untouched for 60 minutes"; old=""
+  elif [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
     log "run $old holds the lock, skipping"; exit 0
   fi
   # No PID file: a run may be starting; take over only once it is old.
-  if [ -z "$old" ] && [ -z "$(find "$LOCK" -maxdepth 0 -mmin +10)" ]; then
+  if [ -z "$old" ] && [ -z "$(find "$LOCK" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
     log "lock without PID is fresh, skipping"; exit 0
   fi
   log "removing stale lock${old:+ of $old}"; rm -rf "$LOCK"
   mkdir "$LOCK" 2>/dev/null || { log "lost the lock race, skipping"; exit 0; }
 fi
-trap 'rm -rf "$LOCK"' EXIT
+# Remove the lock only while it is still ours: after a takeover, a run that
+# was overrun must not delete the new run's lock.
+# (A takeover between the check and rm is possible but needs a 60-minute stall.)
+unlock() { [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK"; return 0; }
 echo $$ >"$LOCK/pid"
+trap unlock EXIT
 work="$(mktemp -d)"
-trap 'rm -rf "$work" "$LOCK"' EXIT
+trap 'rm -rf "$work"; unlock' EXIT
 
 # REST only (gh api repos/...): gh's GraphQL commands failed with 504s.
 me="$(gh api user --jq .login </dev/null)"
@@ -73,6 +85,11 @@ gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
 
 # fd 3 for the list, so nothing inside the loop can read it from stdin.
 while read -r num sha base <&3; do
+  # Stop if another run took the lock over; otherwise keep it fresh.
+  if [ "$(cat "$LOCK/pid" 2>/dev/null)" != "$$" ]; then
+    log "lock taken over by another run, stopping"; exit 0
+  fi
+  touch "$LOCK"
   marker="<!-- automated-claude-review:$sha -->"
   if [ "$base" != "$default" ]; then
     log "skipping #$num: targets $base, not $default"; continue
@@ -84,6 +101,7 @@ while read -r num sha base <&3; do
   grep -qF "$marker" "$work/done" && continue
   log "reviewing #$num at ${sha:0:7}"
 
+  nocard=""
   # Rules from the default (protected) branch, so a PR cannot rewrite its
   # own review rules.
   # Only a missing file falls back; any other error skips this PR.
@@ -91,6 +109,7 @@ while read -r num sha base <&3; do
        "repos/$REPO/contents/AGENTS.md?ref=$default" >"$work/card.md" 2>"$work/err" </dev/null; then
     if grep -q "HTTP 404" "$work/err"; then
       echo "(no AGENTS.md on $default)" >"$work/card.md"
+      nocard=1
     else
       log "cannot read AGENTS.md for #$num: $(head -c 200 "$work/err")"; continue
     fi
@@ -101,7 +120,10 @@ while read -r num sha base <&3; do
        "repos/$REPO/compare/$base...$sha" >"$work/full.diff" 2>"$work/err" </dev/null; then
     # Too large for GitHub to diff: say so once instead of failing every run.
     # Any other error (network, 5xx) is retried on the next run.
-    if grep -qiE 'too large|too_large|HTTP 406|HTTP 422' "$work/err"; then
+    # 406 and size messages mean too large (GitHub's diff-limit wording; not
+    # yet seen on a real oversized pull request). A bare 422 is not matched: GitHub
+    # also answers 422 for an unknown ref or no common ancestor (retried).
+    if grep -qiE 'HTTP 406|too large|too_large|exceeded the maximum' "$work/err"; then
       log "diff of #$num too large for the compare API"
       {
         echo "### Automated Claude review of ${sha:0:7}: skipped"
@@ -120,7 +142,8 @@ while read -r num sha base <&3; do
     truncated="The diff is $size bytes; only the first $MAX_DIFF_BYTES are shown. Say that the review is partial."
   fi
   if [ -n "$truncated" ]; then
-    # Cut at a line boundary: drop the last, possibly partial, line.
+    # Cut at a line boundary: drop the last, possibly partial, line (if the cut
+    # lands on a newline, one whole line is dropped too; fine for a review).
     head -c "$MAX_DIFF_BYTES" "$work/full.diff" | sed '$d' >"$work/diff"
   else
     cp "$work/full.diff" "$work/diff"
@@ -131,6 +154,8 @@ while read -r num sha base <&3; do
   fi
 
   nonce="$(openssl rand -hex 8)"
+  # Checksum formula in the prompt: Hiwonder NexArm wiki, section 3.3,
+  # https://wiki.hiwonder.com/projects/NexArm/en/esp32-version/docs/3_Motion_Control.html
   cat >"$work/system" <<PROMPT
 You are a code reviewer with no tools. You only read the text you are given
 and reply with a review.
@@ -171,6 +196,7 @@ PROMPT
     echo "### Automated Claude review of ${sha:0:7}"
     echo "_Fresh session, no tools; posted by scripts/review-prs.sh. Not an approval._"
     [ -z "$truncated" ] || echo "_Partial: the diff was cut at $MAX_DIFF_BYTES of $size bytes._"
+    [ -z "$nocard" ] || echo "_No process card (AGENTS.md) could be read from $default; reviewed without it._"
     echo
     # No raw HTML or images from the model; defuse @mentions.
     sed -E -e 's/!\[[^]]*\]\([^)]*\)/[image removed]/g' -e 's/!\[/[image removed][/g' -e 's/</\&lt;/g' \
