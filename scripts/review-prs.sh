@@ -3,7 +3,7 @@
 #
 # For each open PR whose head commit has no automated review from this account
 # yet, the script gives Claude the diff of that exact commit, the PR description
-# and the process card (AGENTS.md from the base branch) and posts Claude's text
+# and the process card (AGENTS.md from the default branch) and posts Claude's text
 # as a comment review. Claude gets no tools, no MCP servers and no settings
 # files: it only reads what is piped in and returns text. The script, not
 # Claude, posts. It never approves, merges, checks out or runs PR code.
@@ -39,6 +39,7 @@ if ! mkdir "$LOCK" 2>/dev/null; then
   log "removing stale lock${old:+ of $old}"; rm -rf "$LOCK"
   mkdir "$LOCK" 2>/dev/null || { log "lost the lock race, skipping"; exit 0; }
 fi
+trap 'rm -rf "$LOCK"' EXIT
 echo $$ >"$LOCK/pid"
 work="$(mktemp -d)"
 trap 'rm -rf "$work" "$LOCK"' EXIT
@@ -143,12 +144,12 @@ PROMPT
     [ -z "$truncated" ] || echo "_Partial: the diff was cut at $MAX_DIFF_BYTES of $size bytes._"
     echo
     # No raw HTML or images from the model; defuse @mentions.
-    sed -E -e 's/!\[[^]]*\]\([^)]*\)/[image removed]/g' -e 's/</\&lt;/g' \
+    sed -E -e 's/!\[[^]]*\]\([^)]*\)/[image removed]/g' -e 's/!\[/[image removed][/g' -e 's/</\&lt;/g' \
       -e "s/@([A-Za-z0-9])/@$zws\\1/g" "$work/review"
     echo; echo "$marker"
   } >"$work/body"
   # Fail closed: never post anything that looks like personal or local data.
-  if grep -qiE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|/Users/|/home/|/root/|/var/folders/|/private/|/tmp/|~/|[A-Za-z]:\\Users' "$work/review" ||
+  if grep -qiE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|/Users/|/Volumes/|/home/|/root/|/mnt/|/opt/|/srv/|/var/folders/|/private/|/tmp/|~/|[A-Za-z]:\\Users' "$work/review" ||
      { [ -n "$deny" ] && grep -qiFf "$deny" "$work/review"; }; then
     log "withheld review of #$num: it contains an e-mail address, a local path or a denied string"
     {
