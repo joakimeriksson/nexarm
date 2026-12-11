@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Extracam</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--fg:#1b1f24;--muted:#6b7280;--line:#e3e6ea;--accent:#2563eb;--btn:#eef1f5;--btn-h:#e2e7ee;--ok:#16a34a;--bad:#dc2626}
+@media (prefers-color-scheme: dark){:root{--bg:#0f1115;--card:#181b21;--fg:#e7e9ee;--muted:#9aa3af;--line:#2a2f38;--accent:#3b82f6;--btn:#232831;--btn-h:#2d333e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{background:var(--card);border-bottom:1px solid var(--line);padding:12px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:17px;margin:0;font-weight:650}
+.muted{color:var(--muted);font-size:13px}
+main{padding:16px;max-width:1500px;margin:0 auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px}
+.head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.head b{font-size:15px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--bad);flex:none}
+.dot.ok{background:var(--ok)}
+.view{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:16/9;cursor:zoom-in}
+.view img{width:100%;height:100%;object-fit:contain;display:block}
+.view p{position:absolute;inset:0;margin:0;display:flex;align-items:center;justify-content:center;color:#bbb;text-align:center;padding:12px}
+.view p[hidden]{display:none}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bar .sp{flex:1}
+button,select{font:inherit;color:var(--fg);background:var(--btn);border:1px solid var(--line);border-radius:9px;padding:6px 12px;cursor:pointer}
+button:hover{background:var(--btn-h)}
+.empty{padding:40px 16px;text-align:center;color:var(--muted)}
+.view:fullscreen{border-radius:0;cursor:zoom-out;aspect-ratio:auto}
+</style>
+</head>
+<body>
+<header>
+  <h1>Extracam</h1>
+  <span class="muted" id="summary">looking for cameras…</span>
+</header>
+<main>
+  <div class="grid" id="grid"></div>
+  <div class="empty" id="empty" hidden>No USB camera found. Plug one in; it appears here within a few seconds.</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const tiles={};   // camera id -> {el, img, msg, busy, timer, url}
+let resolutions=[];
+
+function makeTile(c){
+  const el=document.createElement("div"); el.className="card";
+  el.innerHTML=`<div class="head"><span class="dot"></span><b></b><span class="muted info"></span></div>
+    <div class="view" title="Click for full screen"><img alt=""><p>Starting camera…</p></div>
+    <div class="bar"><label class="muted">Resolution <select></select></label><span class="sp"></span>
+      <span class="muted fps"></span><button class="snap">Save snapshot</button></div>`;
+  const t={el, img:el.querySelector("img"), msg:el.querySelector("p"), busy:false, timer:null, url:null, id:c.id};
+  el.querySelector("b").textContent=c.name;
+  t.img.alt=c.name;
+  const sel=el.querySelector("select");
+  for(const [w,h] of resolutions){ const o=document.createElement("option"); o.value=`${w}x${h}`; o.textContent=`${w}×${h}`; sel.appendChild(o); }
+  sel.value=`${c.want[0]}x${c.want[1]}`;
+  sel.onchange=async()=>{ const [w,h]=sel.value.split("x").map(Number);
+    await fetch("/api/resolution",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:c.id,w,h})}); };
+  el.querySelector(".view").onclick=()=>{ const v=el.querySelector(".view");
+    document.fullscreenElement?document.exitFullscreen():v.requestFullscreen(); };
+  el.querySelector(".snap").onclick=()=>{ if(!t.url) return; const a=document.createElement("a");
+    a.href=t.url; a.download=`${c.id}-${new Date().toISOString().replace(/[:.]/g,"-")}.jpg`; a.click(); };
+  $("grid").appendChild(el); tiles[c.id]=t; loop(t);
+}
+
+// Fetch one JPEG at a time per camera; paused while the tab is hidden so cameras are released.
+async function loop(t){
+  t.timer=null; if(t.busy || !tiles[t.id]) return; t.busy=true; let wait=60;
+  try{
+    const r=await fetch(`/cam/${t.id}.jpg?t=${Date.now()}`,{cache:"no-store"});
+    if(r.ok){ const url=URL.createObjectURL(await r.blob()); t.img.src=url;
+      if(t.url) URL.revokeObjectURL(t.url); t.url=url; t.msg.hidden=true; }
+    else { const j=await r.json().catch(()=>({})); t.msg.hidden=false; t.msg.textContent=j.error||"No picture"; wait=1500; }
+  }catch(e){ t.msg.hidden=false; t.msg.textContent="Server not reachable"; wait=2000; }
+  t.busy=false;
+  if(tiles[t.id] && !document.hidden && !t.timer) t.timer=setTimeout(()=>loop(t),wait);
+}
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden) for(const t of Object.values(tiles)) if(!t.timer) loop(t); });
+
+async function refresh(){
+  try{
+    const d=await (await fetch("/api/cameras")).json(); resolutions=d.resolutions;
+    const seen=new Set();
+    for(const c of d.cameras){
+      seen.add(c.id); if(!tiles[c.id]) makeTile(c);
+      const t=tiles[c.id];
+      t.el.querySelector(".dot").className="dot"+(c.size&&!c.error?" ok":"");
+      t.el.querySelector(".info").textContent=`${c.device} · USB ${c.usb}`+(c.size?` · ${c.size[0]}×${c.size[1]}`:"");
+      t.el.querySelector(".fps").textContent=c.fps?`${c.fps} fps`:"";
+    }
+    for(const id of Object.keys(tiles)) if(!seen.has(id)){ tiles[id].el.remove(); delete tiles[id]; }
+    const n=d.cameras.length;
+    $("summary").textContent=n?`${n} camera${n>1?"s":""} connected`:"no camera";
+    $("empty").hidden=n>0;
+  }catch(e){ $("summary").textContent="server offline"; }
+  setTimeout(refresh,2000);
+}
+refresh();
+</script>
+</body>
+</html>

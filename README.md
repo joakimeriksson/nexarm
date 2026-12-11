@@ -5,6 +5,8 @@ Notes and tools for driving a [Hiwonder NexArm](https://wiki.hiwonder.com/projec
 
 - [NEXARM.md](NEXARM.md): hardware, the USB serial protocol (frame format,
   checksum, command table with example bytes), sources and camera options.
+- [extracam/](extracam/): shows the USB cameras in the browser (no arm needed),
+  e.g. the kit's separate camera.
 
 Unofficial; not affiliated with Hiwonder. Protocol details are summarised from
 Hiwonder's public documentation and their
