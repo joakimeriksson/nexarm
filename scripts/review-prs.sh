@@ -36,10 +36,11 @@ post() {
   fi
 }
 
-# Lock holding our PID. Taken over only when its PID file names a dead
-# process; a lock without a PID file may be a run that is just starting.
-# kill -0 can be fooled by a reused PID, so a lock older than 60 minutes is
-# stale whatever its PID says (a run takes a few minutes).
+# Lock holding our PID. Taken over when its PID is dead, or when the lock has
+# not been touched for 60 minutes (kill -0 can be fooled by a reused PID).
+# A run touches the lock after each pull request, which takes under a minute,
+# so an active run is never overrun. A lock without a PID file may be a run
+# that is just starting.
 if ! mkdir "$LOCK" 2>/dev/null; then
   old="$(cat "$LOCK/pid" 2>/dev/null || true)"
   if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60)" ]; then
@@ -77,6 +78,7 @@ gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
 
 # fd 3 for the list, so nothing inside the loop can read it from stdin.
 while read -r num sha base <&3; do
+  touch "$LOCK"   # keep the lock fresh while this run is active
   marker="<!-- automated-claude-review:$sha -->"
   if [ "$base" != "$default" ]; then
     log "skipping #$num: targets $base, not $default"; continue
@@ -107,7 +109,8 @@ while read -r num sha base <&3; do
        "repos/$REPO/compare/$base...$sha" >"$work/full.diff" 2>"$work/err" </dev/null; then
     # Too large for GitHub to diff: say so once instead of failing every run.
     # Any other error (network, 5xx) is retried on the next run.
-    # 406 and size messages mean too large. A bare 422 is not matched: GitHub
+    # 406 and size messages mean too large (GitHub's diff-limit wording; not
+    # yet seen on a real oversized pull request). A bare 422 is not matched: GitHub
     # also answers 422 for an unknown ref or no common ancestor (retried).
     if grep -qiE 'HTTP 406|too large|too_large|exceeded the maximum' "$work/err"; then
       log "diff of #$num too large for the compare API"
