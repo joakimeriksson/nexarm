@@ -99,7 +99,8 @@ Send `Content-Type: application/json`, and `X-Token: <token>` beyond localhost.
 - Camera, on Linux with a 640×480 UVC camera: auto-detection skipped the
   built-in camera; `/camera.jpg` gave the first frame after 0.5 s, then about
   14 per second; the device was free again after the viewer left; replugging
-  recovered.
+  recovered. The page's live view was checked in a browser with the camera
+  mounted on the gripper (looking down at the jaws and the table).
 - On the arm with this version's packet timing (controller firmware ESP32 1.0.0 /
   AT32 1.0.2): firmware readout, battery, speed register (base turns at 147
   counts/s with speed 150, about 3x faster with 1500), 16 of 16 base moves
