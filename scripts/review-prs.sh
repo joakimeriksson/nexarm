@@ -55,10 +55,13 @@ if ! mkdir "$LOCK" 2>/dev/null; then
   log "removing stale lock${old:+ of $old}"; rm -rf "$LOCK"
   mkdir "$LOCK" 2>/dev/null || { log "lost the lock race, skipping"; exit 0; }
 fi
-trap 'rm -rf "$LOCK"' EXIT
+# Remove the lock only while it is still ours: after a takeover, a run that
+# was overrun must not delete the new run's lock.
+unlock() { [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK"; return 0; }
+trap unlock EXIT
 echo $$ >"$LOCK/pid"
 work="$(mktemp -d)"
-trap 'rm -rf "$work" "$LOCK"' EXIT
+trap 'rm -rf "$work"; unlock' EXIT
 
 # REST only (gh api repos/...): gh's GraphQL commands failed with 504s.
 me="$(gh api user --jq .login </dev/null)"
