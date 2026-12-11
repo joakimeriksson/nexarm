@@ -40,7 +40,7 @@ def fake_arm():
                     if len(buf) < end: break
                     f = buf[i:end]; buf = buf[end:]
                     received.append(f.hex(" "))
-                    if f[4] == 0x01: os.write(master, pkt(0xFF, 0x01, bytes([1, 0, 3])))
+                    if f[4] == 0x01: os.write(master, pkt(0xFF, 0x01, bytes([1, 0, 0, 1, 0, 2])))  # as measured: ESP32 1.0.0, AT32 1.0.2
                     if f[4] == 0x02: os.write(master, pkt(0xFF, 0x02, struct.pack("<H", 12516)))
         except OSError:
             return
@@ -82,7 +82,7 @@ try:
         d = wait_ready()
         check("state ok + limits present", "limits" in d and d["limits"]["servo"]["2"] == [1800, 3300])
         time.sleep(0.5); d = req("GET", "/api/state")[1]
-        check("firmware read via 0x01", d["firmware"] == "1.0.3", d.get("firmware"))
+        check("firmware read via 0x01 (6-byte reply)", d["firmware"] == "ESP32 1.0.0 / AT32 1.0.2", d.get("firmware"))
         check("foreign Host blocked (DNS rebinding)", req("GET", "/api/state", host_hdr=f"evil.example:{PORT}")[0] == 403)
         check("foreign Origin blocked", req("POST", "/api/cmd", {"type": "beep"}, {**J, "Origin": "http://evil.example"})[0] == 403)
         check("text/plain POST blocked", req("POST", "/api/cmd", '{"type":"beep"}', {"Content-Type": "text/plain"})[0] == 415)
