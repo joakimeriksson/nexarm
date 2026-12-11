@@ -29,23 +29,35 @@ log() { echo "$(date '+%F %T') $*"; }
 # process; a lock without a PID file may be a run that is just starting.
 if ! mkdir "$LOCK" 2>/dev/null; then
   old="$(cat "$LOCK/pid" 2>/dev/null || true)"
-  if [ -z "$old" ] || kill -0 "$old" 2>/dev/null; then
-    log "another run holds the lock, skipping"; exit 0
+  if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+    log "run $old holds the lock, skipping"; exit 0
   fi
-  log "removing stale lock of $old"; rm -rf "$LOCK"
+  # No PID file: a run may be starting; take over only once it is old.
+  if [ -z "$old" ] && [ -z "$(find "$LOCK" -maxdepth 0 -mmin +10)" ]; then
+    log "lock without PID is fresh, skipping"; exit 0
+  fi
+  log "removing stale lock${old:+ of $old}"; rm -rf "$LOCK"
   mkdir "$LOCK" 2>/dev/null || { log "lost the lock race, skipping"; exit 0; }
 fi
 echo $$ >"$LOCK/pid"
 work="$(mktemp -d)"
 trap 'rm -rf "$work" "$LOCK"' EXIT
 
+# REST only (gh api repos/...): gh's GraphQL commands failed with 504s.
 me="$(gh api user --jq .login </dev/null)"
-default="$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name </dev/null)"
+default="$(gh api "repos/$REPO" --jq .default_branch </dev/null)"
+
+# Deny list without blank lines: an empty pattern would match every review.
+deny=""
+if [ -n "${DENY_FILE:-}" ] && [ -s "$DENY_FILE" ]; then
+  deny="$work/deny"
+  grep -v '^[[:space:]]*$' "$DENY_FILE" >"$deny" || true
+  [ -s "$deny" ] || deny=""
+fi
 zws="$(printf '\342\200\213')"   # zero-width space, defuses @mentions
 
-gh pr list --repo "$REPO" --state open \
-  --json number,headRefOid,baseRefName,isDraft \
-  --jq '.[] | select(.isDraft | not) | "\(.number) \(.headRefOid) \(.baseRefName)"' >"$work/prs" </dev/null
+gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
+  --jq '.[] | select(.draft | not) | "\(.number) \(.head.sha) \(.base.ref)"' >"$work/prs" </dev/null
 
 # fd 3 for the list, so nothing inside the loop can read it from stdin.
 while read -r num sha base <&3; do
@@ -83,7 +95,7 @@ while read -r num sha base <&3; do
     truncated="The diff is $size bytes; only the first $MAX_DIFF_BYTES are shown. Say that the review is partial."
   fi
   head -c "$MAX_DIFF_BYTES" "$work/full.diff" >"$work/diff"
-  if ! gh pr view "$num" --repo "$REPO" --json title,body \
+  if ! gh api "repos/$REPO/pulls/$num" \
        --jq '"Title: \(.title)\n\n\(.body // "")"' >"$work/desc" </dev/null; then
     log "cannot read description of #$num"; continue
   fi
@@ -137,7 +149,7 @@ PROMPT
   } >"$work/body"
   # Fail closed: never post anything that looks like personal or local data.
   if grep -qiE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|/Users/|/home/|/root/|/var/folders/|/private/|/tmp/|~/|[A-Za-z]:\\Users' "$work/review" ||
-     { [ -n "${DENY_FILE:-}" ] && [ -s "$DENY_FILE" ] && grep -qiFf "$DENY_FILE" "$work/review"; }; then
+     { [ -n "$deny" ] && grep -qiFf "$deny" "$work/review"; }; then
     log "withheld review of #$num: it contains an e-mail address, a local path or a denied string"
     {
       echo "### Automated Claude review of ${sha:0:7}: withheld"
@@ -148,7 +160,9 @@ PROMPT
   if [ -n "${DRY_RUN:-}" ]; then
     cat "$work/body"; continue
   fi
-  if ! gh pr review "$num" --repo "$REPO" --comment --body-file "$work/body" </dev/null >/dev/null; then
+  # Posted as a comment review tied to the exact commit that was reviewed.
+  if ! gh api -X POST "repos/$REPO/pulls/$num/reviews" -F "body=@$work/body" \
+       -f event=COMMENT -f "commit_id=$sha" </dev/null >/dev/null; then
     log "could not post review on #$num"; continue
   fi
   log "posted review on #$num"
