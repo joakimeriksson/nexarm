@@ -43,13 +43,13 @@ post() {
 # that is just starting.
 if ! mkdir "$LOCK" 2>/dev/null; then
   old="$(cat "$LOCK/pid" 2>/dev/null || true)"
-  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60)" ]; then
+  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
     old=""; log "lock older than 60 minutes"
   elif [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
     log "run $old holds the lock, skipping"; exit 0
   fi
   # No PID file: a run may be starting; take over only once it is old.
-  if [ -z "$old" ] && [ -z "$(find "$LOCK" -maxdepth 0 -mmin +10)" ]; then
+  if [ -z "$old" ] && [ -z "$(find "$LOCK" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
     log "lock without PID is fresh, skipping"; exit 0
   fi
   log "removing stale lock${old:+ of $old}"; rm -rf "$LOCK"
@@ -57,9 +57,10 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 # Remove the lock only while it is still ours: after a takeover, a run that
 # was overrun must not delete the new run's lock.
+# (A takeover between the check and rm is possible but needs a 60-minute stall.)
 unlock() { [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK"; return 0; }
-trap unlock EXIT
 echo $$ >"$LOCK/pid"
+trap unlock EXIT
 work="$(mktemp -d)"
 trap 'rm -rf "$work"; unlock' EXIT
 
@@ -81,7 +82,11 @@ gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
 
 # fd 3 for the list, so nothing inside the loop can read it from stdin.
 while read -r num sha base <&3; do
-  touch "$LOCK"   # keep the lock fresh while this run is active
+  # Stop if another run took the lock over; otherwise keep it fresh.
+  if [ "$(cat "$LOCK/pid" 2>/dev/null)" != "$$" ]; then
+    log "lock taken over by another run, stopping"; exit 0
+  fi
+  touch "$LOCK"
   marker="<!-- automated-claude-review:$sha -->"
   if [ "$base" != "$default" ]; then
     log "skipping #$num: targets $base, not $default"; continue
