@@ -9,3 +9,10 @@ Notes and tools for driving a [Hiwonder NexArm](https://wiki.hiwonder.com/projec
 Unofficial; not affiliated with Hiwonder. Protocol details are summarised from
 Hiwonder's public documentation and their
 [LeRobot fork](https://github.com/Hiwonder/lerobot-nexarm).
+
+## Reviews
+
+Open pull requests get an automated review from `scripts/review-prs.sh`: a
+fresh Claude session with no tools reads the diff and the process card and
+returns text, which the script posts as a review comment headed "Automated
+Claude review". It never approves or merges; a person decides.
