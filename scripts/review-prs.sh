@@ -38,6 +38,8 @@ post() {
 
 # Lock holding our PID. Taken over only when its PID file names a dead
 # process; a lock without a PID file may be a run that is just starting.
+# kill -0 can be fooled by PID reuse; accepted for a per-user job that runs
+# every few minutes (the worst case is one skipped run).
 if ! mkdir "$LOCK" 2>/dev/null; then
   old="$(cat "$LOCK/pid" 2>/dev/null || true)"
   if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
@@ -84,6 +86,7 @@ while read -r num sha base <&3; do
   grep -qF "$marker" "$work/done" && continue
   log "reviewing #$num at ${sha:0:7}"
 
+  nocard=""
   # Rules from the default (protected) branch, so a PR cannot rewrite its
   # own review rules.
   # Only a missing file falls back; any other error skips this PR.
@@ -91,6 +94,7 @@ while read -r num sha base <&3; do
        "repos/$REPO/contents/AGENTS.md?ref=$default" >"$work/card.md" 2>"$work/err" </dev/null; then
     if grep -q "HTTP 404" "$work/err"; then
       echo "(no AGENTS.md on $default)" >"$work/card.md"
+      nocard=1
     else
       log "cannot read AGENTS.md for #$num: $(head -c 200 "$work/err")"; continue
     fi
@@ -101,7 +105,9 @@ while read -r num sha base <&3; do
        "repos/$REPO/compare/$base...$sha" >"$work/full.diff" 2>"$work/err" </dev/null; then
     # Too large for GitHub to diff: say so once instead of failing every run.
     # Any other error (network, 5xx) is retried on the next run.
-    if grep -qiE 'too large|too_large|HTTP 406|HTTP 422' "$work/err"; then
+    # Match the message, not the status: GitHub also answers 422 for an unknown
+    # ref or no common ancestor, which should be retried, not marked skipped.
+    if grep -qiE 'too large|too_large|taking too long' "$work/err"; then
       log "diff of #$num too large for the compare API"
       {
         echo "### Automated Claude review of ${sha:0:7}: skipped"
@@ -120,7 +126,8 @@ while read -r num sha base <&3; do
     truncated="The diff is $size bytes; only the first $MAX_DIFF_BYTES are shown. Say that the review is partial."
   fi
   if [ -n "$truncated" ]; then
-    # Cut at a line boundary: drop the last, possibly partial, line.
+    # Cut at a line boundary: drop the last, possibly partial, line (if the cut
+    # lands on a newline, one whole line is dropped too; fine for a review).
     head -c "$MAX_DIFF_BYTES" "$work/full.diff" | sed '$d' >"$work/diff"
   else
     cp "$work/full.diff" "$work/diff"
@@ -131,6 +138,8 @@ while read -r num sha base <&3; do
   fi
 
   nonce="$(openssl rand -hex 8)"
+  # Checksum formula in the prompt: Hiwonder NexArm wiki, section 3.3 (serial
+  # protocol), as summarised in NEXARM.md.
   cat >"$work/system" <<PROMPT
 You are a code reviewer with no tools. You only read the text you are given
 and reply with a review.
@@ -171,6 +180,7 @@ PROMPT
     echo "### Automated Claude review of ${sha:0:7}"
     echo "_Fresh session, no tools; posted by scripts/review-prs.sh. Not an approval._"
     [ -z "$truncated" ] || echo "_Partial: the diff was cut at $MAX_DIFF_BYTES of $size bytes._"
+    [ -z "$nocard" ] || echo "_No process card (AGENTS.md) could be read from $default; reviewed without it._"
     echo
     # No raw HTML or images from the model; defuse @mentions.
     sed -E -e 's/!\[[^]]*\]\([^)]*\)/[image removed]/g' -e 's/!\[/[image removed][/g' -e 's/</\&lt;/g' \
