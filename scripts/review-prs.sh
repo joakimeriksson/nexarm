@@ -109,7 +109,7 @@ while read -r num sha base <&3; do
     # Any other error (network, 5xx) is retried on the next run.
     # 406 and size messages mean too large. A bare 422 is not matched: GitHub
     # also answers 422 for an unknown ref or no common ancestor (retried).
-    if grep -qiE 'HTTP 406|too large|too_large|taking too long|exceeded the maximum' "$work/err"; then
+    if grep -qiE 'HTTP 406|too large|too_large|exceeded the maximum' "$work/err"; then
       log "diff of #$num too large for the compare API"
       {
         echo "### Automated Claude review of ${sha:0:7}: skipped"
