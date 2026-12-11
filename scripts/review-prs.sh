@@ -28,6 +28,9 @@ log() { echo "$(date '+%F %T') $*"; }
 # post NUM SHA FILE: a comment review tied to the exact commit reviewed.
 post() {
   if [ -n "${DRY_RUN:-}" ]; then cat "$3"; return 0; fi
+  if [ "$(cat "$LOCK/pid" 2>/dev/null)" != "$$" ]; then
+    log "lock taken over by another run, not posting on #$1"; return 0
+  fi
   if gh api -X POST "repos/$REPO/pulls/$1/reviews" -F "body=@$3" \
        -f event=COMMENT -f "commit_id=$2" </dev/null >/dev/null; then
     log "posted review on #$1"
@@ -38,13 +41,13 @@ post() {
 
 # Lock holding our PID. Taken over when its PID is dead, or when the lock has
 # not been touched for 60 minutes (kill -0 can be fooled by a reused PID).
-# A run touches the lock after each pull request, which takes under a minute,
-# so an active run is never overrun. A lock without a PID file may be a run
+# A run touches the lock before each pull request (normally well under a
+# minute each), and an overrun run neither posts nor continues. A lock without a PID file may be a run
 # that is just starting.
 if ! mkdir "$LOCK" 2>/dev/null; then
   old="$(cat "$LOCK/pid" 2>/dev/null || true)"
   if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
-    old=""; log "lock older than 60 minutes"
+    log "lock of ${old:-unknown} untouched for 60 minutes"; old=""
   elif [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
     log "run $old holds the lock, skipping"; exit 0
   fi
