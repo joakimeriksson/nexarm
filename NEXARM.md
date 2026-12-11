@@ -46,15 +46,20 @@ checksum, and retry reads.
 ## Measured on our arm
 
 Measured, not from Hiwonder's docs: one arm, USB from Linux, December 2026.
-Controller firmware version not read yet (cmd 0x01); the boot log's servo
-firmware check reports `1.0.2`. Command layouts are from the wiki's serial
-protocol section ([3.3][wiki-proto]) unless noted.
+**Controller firmware version unknown** (cmd 0x01 not read yet); the boot log's
+servo firmware check reports `1.0.2`. The 0x08 and 0x32 findings below may
+depend on the controller firmware. Command layouts are from the wiki's
+[section 3.3][wiki-proto] unless noted.
 
 - USB bridge is a **CH340** (`1a86:7523`); on Linux it appears as `/dev/ttyUSB*`
   (the user needs the `dialout` group).
 - **Opening the port resets the ESP32**, even with DTR/RTS set low in pyserial
   before opening. The firmware answers commands **about 8 s** later. Keep the
-  port open.
+  port open. What the arm does physically during that reboot was not watched.
+  In the reported pose there was no movement: across five reboots the first
+  status frame after boot matched the last pose before it within 1-2 mm. Once,
+  between two runs a few minutes apart, the pose differed (gripper 155 mm
+  lower); the arm may have been moved by hand in between.
 - Text debug output shares the port: the servo firmware check (`[OTA] ...`),
   servo PID settings for IDs 1-6, the Wi-Fi AP start, and
   `[BT] current_bt_mode=0 (BLE)` or `=1 (PS3)`. Bytes that look like junk at
@@ -64,16 +69,33 @@ protocol section ([3.3][wiki-proto]) unless noted.
   values: X, Y, Z (mm), pitch (0.1 deg), roll, claw, then servo positions 1-6
   (0-4095). The XYZ part matches the wiki's 0x0B reply; the rest is inferred
   from values changing as expected when joints moved.
-  The firmware also logs `[CB] id=0xFF cmd=2 len=2` for each command received.
-- Battery (0x02) reply: `FF FF FF 04 02 <mV LE> <ck>`, e.g. `E4 30` = 12 516 mV
-  on the 12.5 V adapter. The first reply after boot can be 0.
-- **0x08 (absolute move) works** with args pitch (int16, **0.1 deg**), X, Y, Z
-  (mm), roll, claw (int16), time (u16 ms). X, Y and claw land within about 1 mm
-  of the target; Z lifts from a low pose fall 10-15 mm short.
-- **0x32 (relative move) did not behave as we read the wiki.** We sent
-  dX, dY, dZ, dPitch, dRoll, dClaw (int16) + time; "dZ = +10" moved the gripper
-  about 8 mm forward and 3 mm down. (The wiki's own example labels `F6 FF`
-  = -10 as "claw +10".) Steps done as 0x08 moves from the current pose work.
+- For each command received, the firmware logs a line of the form
+  `[CB] id=0x<id> cmd=<cmd> len=<len>`, e.g. `[CB] id=0xFF cmd=2 len=2` for a
+  battery query.
+- Battery (0x02) reply, full frame: `FF FF FF 04 02 E4 30 E6`, i.e. `E4 30` LE
+  = 12 516 mV on the 12.5 V adapter; checksum `~(FF+04+02+E4+30) & FF = E6`.
+  The first reply after boot can be 0 mV.
+- **0x08 (absolute move) works**, with the wiki's order: pitch, X, Y, Z (mm),
+  roll, claw (int16), time (u16 ms). Example from the wiki (pitch 0, X 200,
+  Y 100, Z 200, roll 0, claw 0, 1000 ms):
+  `FF FF FF 10 08 00 00 C8 00 64 00 C8 00 00 00 00 00 E8 03 09`, checksum
+  `~(FF+10+08+C8+64+C8+E8+03) & FF = 09`. **Pitch is in 0.1 deg on our arm**,
+  although the wiki says degrees: sending pitch `-351` returned the arm to the
+  pose it reports as -35.1 deg, and -351 deg would be out of range.
+  X, Y and claw land within about 1 mm of the target; Z lifts from a low pose
+  fall 10-15 mm short.
+- **0x32 (relative move) did not behave as documented.** We sent the wiki's
+  order, dX, dY, dZ, dPitch (0.1 deg), dRoll, dClaw (int16) + time, with
+  "dZ = +10" and then "dZ = -10", from two poses:
+  - from Z = 280 mm: +10 gave Z -7 mm, pitch -3.6 deg, X and Y unchanged;
+    -10 gave Z +4 mm, pitch +2.6 deg.
+  - from Z = 125 mm: +10 gave X +8 mm, Z -3 mm, pitch -3.3 deg; -10 gave
+    X +11 mm, Z +4 mm, pitch +3.8 deg.
+
+  Y never changed, so a pitch-first order like 0x08's (which would put the
+  +10 in Y) does not explain it either. The wiki's example 2 is consistent
+  with itself: negative dClaw (`F6 FF` = -10) opens the gripper. Not yet
+  retested; steps done as 0x08 moves from the current pose work.
 - Single-servo position write (cmd 0x03, register 0x2A) works; the base servo
   settles a few counts short of the target.
 - USB commands work in both Bluetooth modes (BLE app and PS3 controller).
@@ -82,16 +104,16 @@ protocol section ([3.3][wiki-proto]) unless noted.
 
 ### PS3 controller
 
-From the wiki ([1.7][wiki-start]): the controller is Bluetooth, with no USB
-dongle. Press KEY2 on the arm until the display shows "Switch to PS3" and press
-KEY2 again to confirm; the arm restarts (its log then says it is waiting for
-the controller's MAC). The MAC printed on the controller must match the arm's
-"PS3 MAC" setting. Hold the controller's power button; when only light 1 stays
-on it is paired. Select+Start toggles coordinate mode (one beep) and servo mode
-(two beeps); Start alone resets the arm.
+From the wiki ([section 1.7][wiki-ps3]): the controller is Bluetooth, with no
+USB dongle. Press KEY2 on the arm until the display shows "Switch to PS3" and
+press KEY2 again to confirm; the arm restarts (its log then says it is waiting
+for the controller's MAC). The MAC printed on the controller must match the
+arm's "PS3 MAC" setting. Hold the controller's power button; when only light 1
+stays on it is paired. Select+Start toggles coordinate mode (one beep) and
+servo mode (two beeps); Start alone resets the arm.
 
-[wiki-proto]: https://wiki.hiwonder.com/projects/NexArm/en/esp32-version/docs/3_Motion_Control.html
-[wiki-start]: https://wiki.hiwonder.com/projects/NexArm/en/esp32-version/docs/1_Getting_Started_NexArm.html
+[wiki-proto]: https://wiki.hiwonder.com/projects/NexArm/en/esp32-version/docs/3_Motion_Control.html#_3-3-serial-protocol-analysis
+[wiki-ps3]: https://wiki.hiwonder.com/projects/NexArm/en/esp32-version/docs/1_Getting_Started_NexArm.html#_1-7-wireless-controller-control
 
 ## Sources
 
