@@ -66,15 +66,17 @@ Features:
 | Frame format, checksum, cmds 0x01, 0x02, 0x08, 0x09, 0x0B, servo register 0x2A | wiki [section 3.3](https://wiki.hiwonder.com/projects/NexArm/en/esp32-version/docs/3_Motion_Control.html); packets checked against its examples in `server.py` |
 | Torque cmd 98; registers 0x29 acceleration (0-254), 0x2E goal speed (0-3400) | Hiwonder's [lerobot-nexarm driver](https://github.com/Hiwonder/lerobot-nexarm/blob/main/src/lerobot/motors/nexarm/nexarm.py) |
 | Opening the port reboots the arm; ~8 s until it answers | measured on our arm |
+| Packets need about 20 ms between them, or some are dropped | measured on our arm |
+| Speed register 0x2E limits speed in counts/s (150 → 147 counts/s measured) | measured on our arm |
+| cmd 0x01 replies with 6 bytes (ESP32 then AT32 version), not 3 as in the wiki | measured on our arm |
 | Unasked status frame `FF FF FF 1A 0B` + 12 × int16 (X, Y, Z, pitch in 0.1°, roll, claw, servos 1-6) | measured on our arm; the wiki documents only the X/Y/Z part |
 | 0x08 pitch unit is 0.1° | measured on our arm |
 
-"Measured on our arm": boot log servo firmware 1.0.2; controller firmware not
-recorded yet (the page shows it once read with cmd 0x01).
+"Measured on our arm": controller firmware ESP32 1.0.0 / AT32 1.0.2.
 
 Step buttons send absolute moves (0x08) from the last target. The relative
-move (0x32), sent as dX, dY, dZ, dPitch, dRoll, dClaw, did not move the arm as
-expected; it may use 0x08's pitch-first order (not yet retested), so it is not used.
+move (0x32, wiki order dX, dY, dZ, ...) moves X and Y as documented on our arm,
+but dZ = ±10 changed Z by 0-1 mm and only tilted the wrist, so it is not used.
 
 ## API
 
@@ -98,6 +100,10 @@ Send `Content-Type: application/json`, and `X-Token: <token>` beyond localhost.
   built-in camera; `/camera.jpg` gave the first frame after 0.5 s, then about
   14 per second; the device was free again after the viewer left; replugging
   recovered.
-- **Not yet tested on the arm:** speed/acceleration registers, torque release/on,
-  slider range limits. Not tested on macOS.
+- On the arm with this version's packet timing (controller firmware ESP32 1.0.0 /
+  AT32 1.0.2): firmware readout, battery, speed register (base turns at 147
+  counts/s with speed 150, about 3x faster with 1500), 16 of 16 base moves
+  arrived with 20 ms between packets.
+- **Not yet tested on the arm:** torque release/on, slider range limits.
+  Not tested on macOS.
 - Only one program can use the serial port at a time.

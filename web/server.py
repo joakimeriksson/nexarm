@@ -22,8 +22,8 @@ Sources:
 - Torque (cmd 98), acceleration register 41 (0x29), goal speed register 46
   (0x2E) and their ranges: Hiwonder's LeRobot driver
   https://github.com/Hiwonder/lerobot-nexarm/blob/main/src/lerobot/motors/nexarm/nexarm.py
-- Marked "measured": seen on our arm (boot log servo firmware 1.0.2; the
-  controller firmware version is shown in the page once read with cmd 0x01).
+- Marked "measured": seen on our arm, controller firmware ESP32 1.0.0 /
+  AT32 1.0.2 (read with cmd 0x01; the page shows it).
 """
 import argparse
 import glob
@@ -52,7 +52,7 @@ CMD_TORQUE = 98          # all servos on/off (lerobot-nexarm nexarm.py: CMD_TORQ
 REG_ACC = 0x29           # servo acceleration, 1 byte, 0-254 (nexarm.py: REG_ACC, write_motion_params)
 REG_GOAL_POS = 0x2A      # servo goal position, u16 (wiki 3.3; nexarm.py: REG_GOAL_POS)
 REG_GOAL_SPEED = 0x2E    # servo goal speed, u16, 0-3400 raw units/s (nexarm.py: REG_GOAL_SPEED)
-DEFAULT_SPEED = 300      # slow: 300/4096 turn/s, about 26 deg/s
+DEFAULT_SPEED = 300      # slow: 300/4096 turn/s, about 26 deg/s (measured: speed 150 -> 147 counts/s)
 DEFAULT_ACC = 20
 
 # Server-side limits. Conservative guesses around the home pose, NOT tested
@@ -62,6 +62,7 @@ SERVO_LIMITS = {1: (800, 3300), 2: (1800, 3300), 3: (800, 2200),
 COORD_LIMITS = {"x": (-350, 350), "y": (-350, 350), "z": (20, 330),
                 "pitch": (-90, 90), "roll": (-180, 180), "claw": (-90, 90)}
 MOVE_MS = (500, 10000)
+PACKET_GAP = 0.02        # seconds between packets (measured, see Arm.send)
 
 
 def pkt(id_, cmd, params=b""):
@@ -97,6 +98,7 @@ class Arm:
         self.boot_pose = None  # servo + coordinate pose seen right after boot
         self.target, self.target_t = None, 0.0  # last commanded coordinate pose
         self.opened_once = False
+        self.last_tx = 0.0
         threading.Thread(target=self._reader, daemon=True).start()
         threading.Thread(target=self._battery_poll, daemon=True).start()
 
@@ -114,10 +116,18 @@ class Arm:
         self._addlog(f"[web] {what} {self.port}; this reboots the arm (~8 s)")
 
     def send(self, data):
+        # Measured on our arm: packets sent back to back are sometimes dropped (the
+        # third of acc+speed+position was lost in 1 of 4 moves, repeatedly in a
+        # row via the server); with >= 20 ms between packets 8 of 8 arrived.
         with self.lock:
             if not self.ser:
                 raise RuntimeError("serial port not open")
+            wait = self.last_tx + PACKET_GAP - time.time()
+            if wait > 0:
+                time.sleep(wait)
             self.ser.write(data)
+            self.ser.flush()
+            self.last_tx = time.time()
 
     def close(self):
         with self.lock:
@@ -204,8 +214,11 @@ class Arm:
                     self.send(pkt(BOARD, 0x01))  # ask for firmware version
                 except Exception:
                     pass
-        elif id_ == BOARD and cmd == 0x01 and len(p) == 3:
-            self.state["firmware"] = ".".join(str(b) for b in p)
+        elif id_ == BOARD and cmd == 0x01 and len(p) in (3, 6):
+            # Wiki 3.3 documents 3 bytes; measured on our arm: 6 bytes, ESP32 then AT32
+            # version (reply ff ff ff 08 01 01 00 00 01 00 02 = ESP32 1.0.0, AT32 1.0.2).
+            v = [".".join(str(b) for b in p[k:k + 3]) for k in range(0, len(p), 3)]
+            self.state["firmware"] = v[0] if len(v) == 1 else f"ESP32 {v[0]} / AT32 {v[1]}"
             self._addlog(f"[web] controller firmware {self.state['firmware']}")
         elif id_ == BOARD and cmd == 0x02 and len(p) == 2:
             mv = int.from_bytes(p, "little")
@@ -250,9 +263,9 @@ class Arm:
         self.send(pkt(BOARD, CMD_TORQUE, bytes([1 if on else 0])))
 
     def incr(self, dx=0, dy=0, dz=0, dpitch=0, droll=0, dclaw=0, ms=1000):
-        # Steps are absolute moves (0x08) from the last target. The relative move
-        # (0x32) did not move the arm as expected when sent as dX, dY, dZ, dPitch, ...;
-        # it may use 0x08's pitch-first order (not yet retested), so it is not used.
+        # Steps are absolute moves (0x08) from the last target. Measured: the relative
+        # move (0x32, wiki order dX, dY, dZ, ...) moves X and Y as documented, but
+        # dZ = +-10 changed Z by 0-1 mm and only tilted the wrist, so it is not used.
         # The last target is reused for quick repeated presses so small tracking
         # errors don't accumulate; otherwise start from the measured pose.
         if self.target and time.time() - self.target_t < 3.0:
