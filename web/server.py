@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """NexArm (ESP32 version) web control — serial bridge + tiny HTTP server.
 
-Usage:  python3 server.py [--port PORT] [--http 8000] [--host 127.0.0.1]
+Usage:  python3 server.py [--port PORT] [--camera auto|off|N|/dev/videoN] [--http 8000] [--host 127.0.0.1]
         (PORT is auto-detected: CH340 on Linux /dev/ttyUSB*, macOS /dev/cu.wchusbserial*)
 Then open http://localhost:8000
 
@@ -20,8 +20,15 @@ import argparse, json, os, struct, threading, time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import glob, sys
+
 import serial
 from serial.tools import list_ports
+
+try:  # optional: live camera view needs OpenCV (pip install opencv-python)
+    import cv2
+except ImportError:
+    cv2 = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BOARD = 0xFF
@@ -232,7 +239,102 @@ class Arm:
         self.send(pkt(BOARD, 0x09, struct.pack("<IIHH", 100, 100, 1, 2000)))
 
 
+class Camera:
+    """Grabs frames from a USB camera in a thread and keeps the latest JPEG.
+
+    Reopens the device if it is unplugged. Captures only while someone has
+    the stream open (plus a few seconds), so the camera is free otherwise.
+    """
+
+    def __init__(self, spec):
+        self.spec = spec              # "auto", an index, or a /dev/video path
+        self.device = None
+        self.jpeg, self.seq = None, 0
+        self.error = None
+        self.viewers_t = 0.0
+        self.cond = threading.Condition()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    @staticmethod
+    def find():
+        """First USB capture device that is not a built-in laptop camera (Linux)."""
+        for d in sorted(glob.glob("/sys/class/video4linux/video*"),
+                        key=lambda x: int(x.rsplit("video", 1)[1])):
+            try:
+                name = open(d + "/name").read().strip()
+                index = open(d + "/index").read().strip()
+            except OSError:
+                continue
+            if index == "0" and not any(k in name.lower() for k in ("integrated", "built-in", "facetime")):
+                return "/dev/" + os.path.basename(d)
+        return None
+
+    def _open(self):
+        dev = self.spec
+        if dev == "auto":
+            dev = self.find() if sys.platform.startswith("linux") else 0
+            if dev is None:
+                raise RuntimeError("no USB camera found")
+        elif str(dev).isdigit():
+            dev = int(dev)
+        api = cv2.CAP_V4L2 if sys.platform.startswith("linux") else cv2.CAP_ANY
+        cap = cv2.VideoCapture(dev, api)
+        if not cap.isOpened():
+            raise RuntimeError(f"cannot open camera {dev}")
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        self.device = dev
+        return cap
+
+    def _run(self):
+        cap = None
+        while True:
+            if time.time() - self.viewers_t > 5:   # nobody watching: release the camera
+                if cap is not None:
+                    cap.release()
+                    cap = None
+                time.sleep(0.2)
+                continue
+            if cap is None:
+                try:
+                    cap = self._open()
+                    self.error = None
+                except Exception as e:
+                    self.error = str(e)
+                    time.sleep(2)
+                    continue
+            ok, frame = cap.read()
+            if not ok:
+                self.error = "camera read failed (unplugged?)"
+                cap.release()
+                cap = None
+                time.sleep(1)
+                continue
+            ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if ok:
+                with self.cond:
+                    self.jpeg, self.seq = buf.tobytes(), self.seq + 1
+                    self.cond.notify_all()
+
+    def frames(self):
+        """Yield new JPEG frames while the client keeps reading."""
+        last = self.seq if self.jpeg is None else -1  # wait for a real frame
+        while True:
+            self.viewers_t = time.time()
+            with self.cond:
+                self.cond.wait_for(lambda: self.seq != last, timeout=1.0)
+                if self.seq == last or self.jpeg is None:
+                    continue
+                last, data = self.seq, self.jpeg
+            yield data
+
+    def status(self):
+        return {"enabled": True, "device": str(self.device) if self.device is not None else None,
+                "error": self.error}
+
+
 ARM: Arm = None
+CAM: Camera = None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -257,11 +359,25 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif self.path.startswith("/camera.mjpg"):
+            if CAM is None:
+                return self._json({"error": "camera disabled"}, 404)
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                for jpg in CAM.frames():
+                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n"
+                                     + f"Content-Length: {len(jpg)}\r\n\r\n".encode() + jpg + b"\r\n")
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # viewer closed the page
         elif self.path.startswith("/api/state"):
             st = dict(ARM.state)
             st["ready"] = ARM.ready()
             st["home"] = ARM.boot_pose
             st["log"] = list(ARM.log)[-60:]
+            st["camera"] = CAM.status() if CAM else {"enabled": False}
             self._json(st)
         else:
             self._json({"error": "not found"}, 404)
@@ -313,6 +429,8 @@ def main():
     global ARM
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default=None, help="serial port (default: auto-detect)")
+    ap.add_argument("--camera", default="auto",
+                    help="auto (first USB camera that isn't built in), off, an index, or /dev/videoN")
     ap.add_argument("--http", type=int, default=8000)
     ap.add_argument("--host", default="127.0.0.1",
                     help="use 0.0.0.0 to allow phones/tablets on the LAN")
@@ -322,6 +440,12 @@ def main():
     except OSError as e:
         raise SystemExit(f"Cannot use port {a.http} ({e.strerror}). Is the server already "
                          f"running? Stop it, or start with --http 8001.")
+    global CAM
+    if a.camera != "off":
+        if cv2 is None:
+            print("Camera view off: OpenCV not installed (pip install opencv-python).")
+        else:
+            CAM = Camera(a.camera)
     ARM = Arm(a.port or find_port())
     print(f"NexArm web control on http://{'localhost' if a.host == '127.0.0.1' else a.host}:{a.http}  (serial {ARM.port})")
     srv.serve_forever()

@@ -6,11 +6,13 @@ open (opening the port resets the arm, so we open it once).
 
 ```
 pip install pyserial
+pip install opencv-python      # optional: live camera view
 python3 web/server.py          # auto-detects the CH340 port
 # open http://localhost:8000
 ```
 
-Options: `--port /dev/cu.wchusbserial…` to pick the port, `--http 8001` for
+Options: `--port /dev/cu.wchusbserial…` to pick the port, `--camera` to pick the
+camera (`auto`, `off`, an index or `/dev/videoN`), `--http 8001` for
 another web port, `--host 0.0.0.0` to allow phones/tablets on the LAN (anyone
 on that network can then move the arm).
 
@@ -25,6 +27,11 @@ Features:
 - **Release torque / Torque on**: all servos limp or holding (cmd 98). Hold
   the arm before releasing: it falls.
 - **Log**: the firmware's debug output
+- **Camera**: live view from a USB camera (MJPEG at `/camera.mjpg`), if OpenCV
+  is installed. `auto` picks the first USB camera that is not a built-in laptop
+  camera on Linux; on macOS it uses index 0 (often the built-in camera, so pass
+  `--camera 1`). The camera is opened only while the page is open and released
+  a few seconds after.
 
 Notes:
 - The arm needs about 8 s after the server starts before it takes commands
@@ -53,4 +60,5 @@ Tested on Linux (Ubuntu 22.04, Python 3.10, pyserial 3.5); the arm's boot log
 reports servo firmware 1.0.2 (the page shows the controller firmware version).
 Tested on the arm: live pose, battery, beep, X/Y/Z/claw steps, base servo
 slider, Home. Not yet tested on the arm: the speed/acceleration settings, torque
-release/on, slider range limits. Not tested on macOS.
+release/on, slider range limits. Camera tested on Linux with a 640x480 UVC camera (about 21 fps through the
+page's stream, unplug/replug recovers). Not tested on macOS.
