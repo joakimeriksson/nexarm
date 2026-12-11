@@ -20,8 +20,11 @@ Claude review". It never approves or merges; a person decides.
 Limits: a pull request written to manipulate the reviewer can still steer
 what the review says, so treat it as one input, not a verdict. The script
 removes images and raw HTML, defuses @mentions, and withholds any review
-that contains an e-mail address or a local path, and posts a short "withheld"
-note instead; that commit is not reviewed again until a new commit is
+that contains an e-mail address, a local path or a string from `DENY_FILE`
+(a private list kept outside the repository, such as your user name, host
+name and e-mail address), and posts a short "withheld" note instead; that commit is not reviewed again until a new commit is
 pushed. The path filter fails closed, so reviews of path-handling code may be
 withheld too. Links in a review are not removed, and `<` shows as `&lt;`
-inside code. `DRY_RUN=1` prints instead of posting.
+inside code. Diffs over `MAX_DIFF_BYTES` are cut at a line boundary and the review says
+it is partial; a diff too large for GitHub gets a "skipped" note.
+`DRY_RUN=1` prints instead of posting.

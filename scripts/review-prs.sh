@@ -25,6 +25,17 @@ MAX_DIFF_BYTES="${MAX_DIFF_BYTES:-200000}"
 LOCK="${TMPDIR:-/tmp}/review-prs.$(printf %s "$REPO" | tr / _).lock"
 log() { echo "$(date '+%F %T') $*"; }
 
+# post NUM SHA FILE: a comment review tied to the exact commit reviewed.
+post() {
+  if [ -n "${DRY_RUN:-}" ]; then cat "$3"; return 0; fi
+  if gh api -X POST "repos/$REPO/pulls/$1/reviews" -F "body=@$3" \
+       -f event=COMMENT -f "commit_id=$2" </dev/null >/dev/null; then
+    log "posted review on #$1"
+  else
+    log "could not post review on #$1"
+  fi
+}
+
 # Lock holding our PID. Taken over only when its PID file names a dead
 # process; a lock without a PID file may be a run that is just starting.
 if ! mkdir "$LOCK" 2>/dev/null; then
@@ -87,15 +98,33 @@ while read -r num sha base <&3; do
 
   # Diff of exactly this commit against the base, not whatever the PR is now.
   if ! gh api -H "Accept: application/vnd.github.diff" \
-       "repos/$REPO/compare/$base...$sha" >"$work/full.diff" </dev/null; then
-    log "cannot fetch diff for #$num"; continue
+       "repos/$REPO/compare/$base...$sha" >"$work/full.diff" 2>"$work/err" </dev/null; then
+    # Too large for GitHub to diff: say so once instead of failing every run.
+    # Any other error (network, 5xx) is retried on the next run.
+    if grep -qiE 'too large|too_large|HTTP 406|HTTP 422' "$work/err"; then
+      log "diff of #$num too large for the compare API"
+      {
+        echo "### Automated Claude review of ${sha:0:7}: skipped"
+        echo "_GitHub could not produce the diff (too large), so there is no automated review. A person should review this pull request._"
+        echo; echo "$marker"
+      } >"$work/body"
+      post "$num" "$sha" "$work/body"
+    else
+      log "cannot fetch diff for #$num: $(head -c 200 "$work/err")"
+    fi
+    continue
   fi
   size="$(wc -c <"$work/full.diff" | tr -d ' ')"
   truncated=""
   if [ "$size" -gt "$MAX_DIFF_BYTES" ]; then
     truncated="The diff is $size bytes; only the first $MAX_DIFF_BYTES are shown. Say that the review is partial."
   fi
-  head -c "$MAX_DIFF_BYTES" "$work/full.diff" >"$work/diff"
+  if [ -n "$truncated" ]; then
+    # Cut at a line boundary: drop the last, possibly partial, line.
+    head -c "$MAX_DIFF_BYTES" "$work/full.diff" | sed '$d' >"$work/diff"
+  else
+    cp "$work/full.diff" "$work/diff"
+  fi
   if ! gh api "repos/$REPO/pulls/$num" \
        --jq '"Title: \(.title)\n\n\(.body // "")"' >"$work/desc" </dev/null; then
     log "cannot read description of #$num"; continue
@@ -158,13 +187,5 @@ PROMPT
       echo; echo "$marker"
     } >"$work/body"
   fi
-  if [ -n "${DRY_RUN:-}" ]; then
-    cat "$work/body"; continue
-  fi
-  # Posted as a comment review tied to the exact commit that was reviewed.
-  if ! gh api -X POST "repos/$REPO/pulls/$num/reviews" -F "body=@$work/body" \
-       -f event=COMMENT -f "commit_id=$sha" </dev/null >/dev/null; then
-    log "could not post review on #$num"; continue
-  fi
-  log "posted review on #$num"
+  post "$num" "$sha" "$work/body"
 done 3<"$work/prs"
