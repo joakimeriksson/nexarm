@@ -249,7 +249,7 @@ class Camera:
     def __init__(self, spec):
         self.spec = spec              # "auto", an index, or a /dev/video path
         self.device = None
-        self.jpeg, self.seq = None, 0
+        self.jpeg, self.seq, self.frame_t = None, 0, 0.0
         self.error = None
         self.viewers_t = 0.0
         self.cond = threading.Condition()
@@ -313,7 +313,7 @@ class Camera:
             ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
             if ok:
                 with self.cond:
-                    self.jpeg, self.seq = buf.tobytes(), self.seq + 1
+                    self.jpeg, self.seq, self.frame_t = buf.tobytes(), self.seq + 1, time.time()
                     self.cond.notify_all()
 
     def frames(self):
@@ -327,6 +327,15 @@ class Camera:
                     continue
                 last, data = self.seq, self.jpeg
             yield data
+
+    def snapshot(self, timeout=3.0):
+        """Latest JPEG (waits for the first frame after the camera opens)."""
+        self.viewers_t = time.time()
+        with self.cond:
+            self.cond.wait_for(lambda: self.jpeg is not None and time.time() - self.frame_t < 1.0,
+                               timeout=timeout)
+            fresh = self.jpeg is not None and time.time() - self.frame_t < 1.0
+            return self.jpeg if fresh else None
 
     def status(self):
         return {"enabled": True, "device": str(self.device) if self.device is not None else None,
@@ -359,6 +368,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif self.path.startswith("/camera.jpg"):
+            jpg = CAM.snapshot() if CAM else None
+            if jpg is None:
+                return self._json({"error": CAM.error if CAM else "camera disabled"}, 503)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(jpg)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(jpg)
         elif self.path.startswith("/camera.mjpg"):
             if CAM is None:
                 return self._json({"error": "camera disabled"}, 404)
@@ -448,7 +467,11 @@ def main():
             CAM = Camera(a.camera)
     ARM = Arm(a.port or find_port())
     print(f"NexArm web control on http://{'localhost' if a.host == '127.0.0.1' else a.host}:{a.http}  (serial {ARM.port})")
-    srv.serve_forever()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+        os._exit(0)  # skip interpreter teardown; OpenCV can abort with threads still running
 
 
 if __name__ == "__main__":

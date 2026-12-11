@@ -237,12 +237,24 @@ for (const k of ["speed","acc"]){
   el.onchange=()=>cmd({type:"motion",[k]:+el.value});
 }
 
-// ---- camera ----
-const cam=$("cam");
-function camStart(){ cam.src="/camera.mjpg?t="+Date.now(); }
-cam.onload=()=>{ $("camMsg").hidden=true; };
-cam.onerror=()=>{ $("camMsg").hidden=false; setTimeout(camStart,2000); };
-camStart();
+// ---- camera: fetch one JPEG at a time (robust against dropped connections) ----
+const cam=$("cam"); let camUrl=null;
+async function camLoop(){
+  let wait=70;
+  try{
+    const r=await fetch("/camera.jpg?t="+Date.now(),{cache:"no-store"});
+    if(r.ok){
+      const url=URL.createObjectURL(await r.blob());
+      cam.src=url; if(camUrl) URL.revokeObjectURL(camUrl); camUrl=url;
+      $("camMsg").hidden=true;
+    } else {
+      const j=await r.json().catch(()=>({}));
+      $("camMsg").hidden=false; $("camMsg").textContent=j.error||"No camera picture"; wait=1500;
+    }
+  }catch(e){ $("camMsg").hidden=false; $("camMsg").textContent="Server not reachable"; wait=2000; }
+  if(!$("camCard").hidden) setTimeout(camLoop, document.hidden?1000:wait);
+}
+camLoop();
 
 // ---- live state ----
 async function poll(){
@@ -256,9 +268,7 @@ async function poll(){
     $("fw").textContent="fw "+(state.firmware||"–");
     const c=state.camera||{};
     if(!c.enabled){ $("camCard").hidden=true; }
-    else { $("camDev").textContent=c.device?"· "+c.device:"";
-      if(c.error){ $("camMsg").hidden=false; $("camMsg").textContent=c.error; }
-      else if(c.device){ $("camMsg").hidden=true; } }
+    else { $("camDev").textContent=c.device?"· "+c.device:""; }
     document.querySelectorAll("button:not(.tabs button)").forEach(b=>{ if(b.id!=="fill") b.disabled=!state.ready; });
     if(state.pose){ const p=state.pose;
       $("px").textContent=p.x; $("py").textContent=p.y; $("pz").textContent=p.z;
