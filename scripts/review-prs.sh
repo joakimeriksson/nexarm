@@ -38,11 +38,13 @@ post() {
 
 # Lock holding our PID. Taken over only when its PID file names a dead
 # process; a lock without a PID file may be a run that is just starting.
-# kill -0 can be fooled by PID reuse; accepted for a per-user job that runs
-# every few minutes (the worst case is one skipped run).
+# kill -0 can be fooled by a reused PID, so a lock older than 60 minutes is
+# stale whatever its PID says (a run takes a few minutes).
 if ! mkdir "$LOCK" 2>/dev/null; then
   old="$(cat "$LOCK/pid" 2>/dev/null || true)"
-  if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60)" ]; then
+    old=""; log "lock older than 60 minutes"
+  elif [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
     log "run $old holds the lock, skipping"; exit 0
   fi
   # No PID file: a run may be starting; take over only once it is old.
@@ -105,9 +107,9 @@ while read -r num sha base <&3; do
        "repos/$REPO/compare/$base...$sha" >"$work/full.diff" 2>"$work/err" </dev/null; then
     # Too large for GitHub to diff: say so once instead of failing every run.
     # Any other error (network, 5xx) is retried on the next run.
-    # Match the message, not the status: GitHub also answers 422 for an unknown
-    # ref or no common ancestor, which should be retried, not marked skipped.
-    if grep -qiE 'too large|too_large|taking too long' "$work/err"; then
+    # 406 and size messages mean too large. A bare 422 is not matched: GitHub
+    # also answers 422 for an unknown ref or no common ancestor (retried).
+    if grep -qiE 'HTTP 406|too large|too_large|taking too long|exceeded the maximum' "$work/err"; then
       log "diff of #$num too large for the compare API"
       {
         echo "### Automated Claude review of ${sha:0:7}: skipped"
@@ -138,8 +140,8 @@ while read -r num sha base <&3; do
   fi
 
   nonce="$(openssl rand -hex 8)"
-  # Checksum formula in the prompt: Hiwonder NexArm wiki, section 3.3 (serial
-  # protocol), as summarised in NEXARM.md.
+  # Checksum formula in the prompt: Hiwonder NexArm wiki, section 3.3,
+  # https://wiki.hiwonder.com/projects/NexArm/en/esp32-version/docs/3_Motion_Control.html
   cat >"$work/system" <<PROMPT
 You are a code reviewer with no tools. You only read the text you are given
 and reply with a review.
