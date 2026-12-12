@@ -69,7 +69,9 @@ MOVE_MS = (500, 10000)
 MS_PER_MM = 10          # at most 100 mm/s
 MS_PER_DEG = 10         # at most 100 deg/s for pitch, roll and claw
 MS_POSE_UNKNOWN = 3000  # minimum when no pose has been seen yet
-STOP_MAX_AGE = 0.5      # s; Stop refuses an older pose (status comes several times a second)
+STOP_MAX_AGE = 0.5      # s; Stop refuses an older pose. Status frames come "several times
+                        # per second" (NEXARM.md, measured); raise this if the arm's rate is lower.
+TARGET_RECENT = 10.5    # s a coordinate target counts as possibly still moving (MOVE_MS cap + 0.5)
 SPEED_MAX = 1500        # servo speed / acceleration caps, the same as the page's sliders
 ACC_MAX = 120
 PACKET_GAP = 0.02        # seconds between packets (measured, see Arm.send)
@@ -306,7 +308,7 @@ class Arm:
     def min_ms(self, t):
         """Shortest allowed time for a move to target t (see MS_PER_MM)."""
         refs = [r for r in (self.state["pose"],
-                            self.target if self.target and time.time() - self.target_t < 10 else None) if r]
+                            self.target if self.target and time.time() - self.target_t < TARGET_RECENT else None) if r]
         if not refs:
             return MS_POSE_UNKNOWN
         need = 0.0
@@ -339,11 +341,14 @@ class Arm:
         if age > STOP_MAX_AGE:
             raise RuntimeError(f"no fresh pose ({age:.1f} s old): not stopping blind; "
                                "use Release torque if the arm must stop")
-        if self.target and time.time() - self.target_t < MOVE_MS[1] / 1000 + 0.5:
+        if self.target and time.time() - self.target_t < TARGET_RECENT:
             r = {k: int(round(pose[k])) for k in ("x", "y", "z", "roll", "claw")}
             self.send(pkt(BOARD, 0x08, struct.pack("<6hH", int(round(pose["pitch"] * 10)), r["x"], r["y"],
                                                    r["z"], r["roll"], r["claw"], MOVE_MS[0])))
         else:
+            # Goal writes only, no acc/speed first: the goal is where the servo
+            # already is, so its speed setting hardly matters, and 6 packets
+            # (~120 ms) stop sooner than 18.
             for sid, pos in zip(range(1, 7), servos):
                 self.send(pkt(sid, 0x03, bytes([REG_GOAL_POS]) + struct.pack("<H", pos)))
         self.target = None
