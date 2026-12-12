@@ -21,8 +21,8 @@ Features:
 - Only the page on this machine can read the cameras: requests must come from
   `localhost` (Host/Origin check), so other websites can't read them. A
   cross-site `<img>` is refused too (`Sec-Fetch-Site`), so another site can't
-  switch a camera on (in browsers that send `Sec-Fetch-Site`; older Safari
-  doesn't).
+  switch a camera on (in browsers that send `Sec-Fetch-Site`; Safari added it
+  in 16.4, see [MDN](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site)).
 
 Camera detection uses Linux sysfs (`/sys/class/video4linux`); it is best
 effort: a camera is skipped as built-in if its name contains "integrated",

@@ -131,7 +131,11 @@ try:
         received.clear()
         req("POST", "/api/cmd", {"type": "servo", "id": 2, "pos": 4000}, J); time.sleep(0.2)
         check("servo write sends acc + speed first", len(received) == 3 and received[0].split()[5] == "29" and received[1].split()[5] == "2e", received)
-        streaming.clear(); time.sleep(2.5)
+        streaming.clear(); time.sleep(1.0)  # pose 1 s old: arm still "ready", but too old to stop on
+        received.clear()
+        s, d = req("POST", "/api/cmd", {"type": "stop"}, J); time.sleep(0.2)
+        check("stop refused on a 1 s old pose (nothing sent)", s == 400 and "no fresh pose" in d["error"] and not received, (d, received))
+        time.sleep(1.3)
         s, d = req("POST", "/api/cmd", {"type": "beep"}, J)
         check("move refused when status stalled", s == 400 and "not ready" in d["error"], d)
         received.clear()

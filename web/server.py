@@ -69,6 +69,7 @@ MOVE_MS = (500, 10000)
 MS_PER_MM = 10          # at most 100 mm/s
 MS_PER_DEG = 10         # at most 100 deg/s for pitch, roll and claw
 MS_POSE_UNKNOWN = 3000  # minimum when no pose has been seen yet
+STOP_MAX_AGE = 0.5      # s; Stop refuses an older pose (status comes several times a second)
 SPEED_MAX = 1500        # servo speed / acceleration caps, the same as the page's sliders
 ACC_MAX = 120
 PACKET_GAP = 0.02        # seconds between packets (measured, see Arm.send)
@@ -325,12 +326,19 @@ class Arm:
         goto) the board may still be interpolating, so send one absolute move (0x08)
         to the measured pose in the shortest allowed time; otherwise set each
         servo's goal to its measured position. The target is where the arm is, so
-        it is deliberately not clamped to the limits (that would move it). Needs
-        the status stream. Not yet tried on the arm: the reported pose lags the
-        real one by up to one status frame, so the arm may step back slightly."""
+        it is deliberately not clamped to the limits (that would move it).
+        Needs a fresh status frame: an old pose could mean a fast jump back.
+        Assumptions, not yet checked on the arm: a new 0x08 replaces a move the
+        board is still interpolating, and a goal-position write alone holds a
+        servo. The reported pose lags by up to one status frame, so the arm may
+        step back slightly."""
         pose, servos = self.state["pose"], self.state["servos"]
         if not pose or not servos:
             raise RuntimeError("pose unknown")
+        age = time.time() - self.state["status_t"]
+        if age > STOP_MAX_AGE:
+            raise RuntimeError(f"no fresh pose ({age:.1f} s old): not stopping blind; "
+                               "use Release torque if the arm must stop")
         if self.target and time.time() - self.target_t < MOVE_MS[1] / 1000 + 0.5:
             r = {k: int(round(pose[k])) for k in ("x", "y", "z", "roll", "claw")}
             self.send(pkt(BOARD, 0x08, struct.pack("<6hH", int(round(pose["pitch"] * 10)), r["x"], r["y"],

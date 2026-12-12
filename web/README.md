@@ -27,8 +27,9 @@ Features:
 - **Home**: returns to the pose the arm had when the server started
 - **Stop** (or Esc, anywhere on the page): holds the arm where it is. Unlike
   Release torque it doesn't make the arm go limp; it doesn't change torque
-  either, so after a release use Torque on. It needs the live status stream (the
-  error shows as a message if there is none). After a coordinate move it sends one absolute
+  either, so after a release use Torque on. It needs a status frame from the last
+  0.5 s and refuses otherwise (the error shows as a message), so it never jumps
+  back to an old pose. After a coordinate move it sends one absolute
   move (0x08) to the measured pose in 0.5 s; after slider moves it sets each
   servo's goal to its measured position. The reported pose lags by up to one
   status frame, so the arm may step back slightly. Not yet tried on the arm.
@@ -98,13 +99,15 @@ Limits on the server, whatever the request says: servo positions are clamped
 to `SERVO_LIMITS`; coordinates outside `COORD_LIMITS` are refused; a
 coordinate move takes at least 10 ms per mm (and per degree of pitch, roll or
 claw) from the measured pose, and from the last target if it was set in the
-past 10 s, at least 0.5 s, and 3 s while no pose is known;
+past 10 s, at least 0.5 s and at most the 10 s cap (so the longest diagonal
+runs slightly faster than 100 mm/s), and 3 s while no pose is known;
 servo speed is capped at 1500 and acceleration at 120, as on the page. These
 are guesses, not measured limits. Camera: 404 when the camera is off, 503 when
 it is on but has no picture (`/camera.jpg` waits up to 3 s for the first one).
 
 Cross-site requests are refused by `Host`/`Origin` and, for browsers that send
-it, `Sec-Fetch-Site`. In a browser without `Sec-Fetch-Site` (older Safari),
+it, `Sec-Fetch-Site`. In a browser without `Sec-Fetch-Site` (Safari before 16.4, see
+[MDN](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site)),
 another site's `<img>` could still switch the camera on, though not read it.
 
 ## Tested
