@@ -315,6 +315,25 @@ class Arm:
             need = max(need, mm * MS_PER_MM, deg * MS_PER_DEG)
         return int(min(MOVE_MS[1], max(MOVE_MS[0], need)))
 
+    def stop(self):
+        """Hold the arm where it is now, with torque on (unlike a torque release,
+        the arm doesn't drop). After a recent coordinate move the board may still
+        be interpolating, so send one absolute move (0x08) to the measured pose in
+        the shortest allowed time; otherwise set each servo's goal to its measured
+        position. Not yet tried on the arm: the reported pose lags the real one by
+        up to one status frame, so the arm may step back slightly."""
+        pose, servos = self.state["pose"], self.state["servos"]
+        if not pose or not servos:
+            raise RuntimeError("pose unknown")
+        if self.target and time.time() - self.target_t < MOVE_MS[1] / 1000 + 0.5:
+            self.send(pkt(BOARD, 0x08, struct.pack("<6hH", int(round(pose["pitch"] * 10)), pose["x"],
+                                                   pose["y"], pose["z"], pose["roll"], pose["claw"],
+                                                   MOVE_MS[0])))
+        else:
+            for sid, pos in zip(range(1, 7), servos):
+                self.send(pkt(sid, 0x03, bytes([REG_GOAL_POS]) + struct.pack("<H", pos)))
+        self.target = None
+
     def home(self, ms=2500):
         if not self.boot_pose:
             raise RuntimeError("home pose not known yet")
@@ -504,7 +523,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/camera.mjpg":  # for other clients; the page uses /camera.jpg
             if CAM is None:
                 return self._json({"error": "camera disabled"}, 404)
-            if CAM.snapshot() is None:  # don't hold a silent stream open with no camera
+            # Probe first (this switches the camera on and waits up to 3 s for a frame),
+            # so a camera that delivers nothing gets a 503, not a silent stream.
+            if CAM.snapshot() is None:
                 return self._json({"error": CAM.error or "no picture yet"}, 503)
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
@@ -553,6 +574,8 @@ class Handler(BaseHTTPRequestHandler):
                 ARM.goto(**c)
             elif t == "home":
                 ARM.home()
+            elif t == "stop":
+                ARM.stop()
             elif t == "beep":
                 ARM.beep()
             elif t == "torque":

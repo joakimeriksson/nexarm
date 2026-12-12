@@ -216,9 +216,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("unsupported resolution")
             with LOCK:
                 cam = CAMS.get(c.get("id"))
-                if cam is None:
-                    return self._json({"ok": False, "error": "no such camera"}, 404)
-                cam.want = (w, h)
+                if cam is not None:
+                    cam.want = (w, h)
+            if cam is None:  # answer outside the lock, so a slow client can't stall the scan
+                return self._json({"ok": False, "error": "no such camera"}, 404)
             self._json({"ok": True})
         except Exception as e:
             self._json({"ok": False, "error": str(e)}, 400)

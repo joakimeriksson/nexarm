@@ -91,6 +91,10 @@ try:
         req("POST", "/api/cmd", {"type": "goto", "x": 100, "y": 0, "z": 150, "pitch": 0, "roll": 0, "claw": -54, "ms": 0}, J); time.sleep(0.2)
         ms = int.from_bytes(bytes.fromhex(received[-1].replace(" ", ""))[17:19], "little") if received else None
         check("ms=0 clamped to 500", ms == 500, received[-1:] )
+        received.clear()
+        req("POST", "/api/cmd", {"type": "goto", "x": 78, "y": 0, "z": 124, "pitch": 0, "roll": 180, "claw": -54, "ms": 0}, J); time.sleep(0.2)
+        ms = int.from_bytes(bytes.fromhex(received[-1].replace(" ", ""))[17:19], "little") if received else None
+        check("roll dominates (same X/Y/Z): 180 deg -> 1800 ms", ms == 1800, ms)
         s, d = req("POST", "/api/cmd", {"type": "goto", "x": 100, "y": 0, "z": 1000, "ms": 1000}, J)
         check("z=1000 rejected", s == 400 and "outside" in d["error"], d)
         s, d = req("POST", "/api/cmd", {"type": "goto", "x": "nan", "y": 0, "z": 150}, J)
@@ -99,8 +103,14 @@ try:
         received.clear()
         req("POST", "/api/cmd", {"type": "goto", "x": -300, "y": 300, "z": 300, "pitch": 0, "roll": 0, "claw": -54, "ms": 0}, J); time.sleep(0.2)
         ms = int.from_bytes(bytes.fromhex(received[-1].replace(" ", ""))[17:19], "little") if received else None
-        want = int(max(math.dist((-300, 300, 300), (pose["x"], pose["y"], pose["z"])), math.dist((-300, 300, 300), (100, 0, 150))) * 10)
+        # The last target (the roll move) sits at the pose's X/Y/Z, so the pose decides.
+        want = int(math.dist((-300, 300, 300), (pose["x"], pose["y"], pose["z"])) * 10)
         check("long move: ms=0 raised to 10 ms/mm", ms == want, (ms, want))
+        received.clear()
+        req("POST", "/api/cmd", {"type": "stop"}, J); time.sleep(0.2)
+        f = bytes.fromhex(received[-1].replace(" ", "")) if received else b""
+        check("stop after goto: one 0x08 to the measured pose in 500 ms", len(received) == 1 and f[4] == 0x08
+              and struct.unpack("<6hH", f[5:19]) == (-351, 78, 0, 124, 0, -54, 500), received)
         req("POST", "/api/cmd", {"type": "motion", "speed": 3400, "acc": 254}, J)
         d = req("GET", "/api/state")[1]
         check("speed/acc capped at the page's maxima", (d["speed"], d["acc"]) == (1500, 120), (d["speed"], d["acc"]))
@@ -113,6 +123,13 @@ try:
         req("POST", "/api/cmd", {"type": "servo", "id": 2, "pos": 4000}, J); time.sleep(0.2)
         pos = int.from_bytes(bytes.fromhex(received[-1].replace(" ", ""))[6:8], "little") if received else None
         check("servo 2 pos 4000 clamped to 3300", pos == 3300, received)
+        received.clear()
+        req("POST", "/api/cmd", {"type": "stop"}, J); time.sleep(0.3)
+        goals = [(bytes.fromhex(r.replace(" ", ""))[2], int.from_bytes(bytes.fromhex(r.replace(" ", ""))[6:8], "little")) for r in received]
+        check("stop after servo move: each goal set to its measured position",
+              goals == list(zip(range(1, 7), [2048, 2591, 1075, 2018, 2048, 1432])), received)
+        received.clear()
+        req("POST", "/api/cmd", {"type": "servo", "id": 2, "pos": 4000}, J); time.sleep(0.2)
         check("servo write sends acc + speed first", len(received) == 3 and received[0].split()[5] == "29" and received[1].split()[5] == "2e", received)
         streaming.clear(); time.sleep(2.5)
         s, d = req("POST", "/api/cmd", {"type": "beep"}, J)
