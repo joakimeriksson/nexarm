@@ -6,14 +6,16 @@ open (opening the port resets the arm, so we open it once).
 
 ```
 pip install pyserial
+pip install opencv-python      # optional: live camera view
 python3 web/server.py          # auto-detects the CH340 port
 # open http://localhost:8000
 ```
 
-Options: `--port /dev/cu.wchusbserial…` to pick the port, `--http 8001` for
+Options: `--port /dev/cu.wchusbserial…` to pick the port, `--camera` to pick
+the camera (`auto`, `off`, an index or `/dev/videoN`), `--http 8001` for
 another web port. `--host 0.0.0.0` allows phones/tablets on the LAN: the server
 then prints a URL with a random token, and only requests carrying that token
-are accepted. Anyone who has the URL can move the arm.
+are accepted. Anyone who has the URL can move the arm and see the camera.
 
 Features:
 - live pose (X/Y/Z/pitch/roll/claw) from the arm's status stream, battery voltage,
@@ -27,6 +29,15 @@ Features:
   the arm before releasing: it falls. These buttons work whenever the serial
   port is open, even if the arm's status stream has stopped.
 - **Log**: the firmware's debug output
+- **Camera**: live view from a USB camera if OpenCV is installed. The page
+  fetches one JPEG at a time from `/camera.jpg` (about 14 per second) and pauses
+  while its tab is hidden; `/camera.mjpg` is an MJPEG stream for other clients.
+  The camera is opened only while someone is viewing and released about 5 s
+  after. `--camera auto` on Linux picks the first capture device whose name
+  doesn't look built in (best effort: a USB webcam with another name can still
+  be picked, so pass `--camera /dev/videoN` to be sure). On macOS and Windows
+  `auto` leaves the camera off, so the built-in camera is never opened by
+  accident: pass `--camera 1` (or another index).
 
 ## Safety
 
@@ -42,7 +53,8 @@ Features:
 - **Only this page can drive the arm.** The API accepts only JSON requests whose
   `Host` (and `Origin`, if sent) is this server on localhost, so other websites
   open in the browser cannot send commands or read state (cross-site requests,
-  DNS rebinding). Beyond localhost a start-up token is required instead.
+  DNS rebinding); the same applies to the camera endpoints. Beyond localhost a
+  start-up token is required instead.
 - If the serial port drops, the server reopens it, which reboots the arm; the
   log says so.
 - Ctrl+C stops the server; the arm keeps its last state (torque stays as it was).
@@ -84,6 +96,11 @@ Send `Content-Type: application/json`, and `X-Token: <token>` beyond localhost.
   Origin, non-JSON, token), clamping and rejection of moves, acceleration and
   speed sent before each servo position, torque release while the status
   stream is stalled.
+- Camera, on Linux with a 640×480 UVC camera: auto-detection skipped the
+  built-in camera; `/camera.jpg` gave the first frame after 0.5 s, then about
+  14 per second; the device was free again after the viewer left; replugging
+  recovered. The page's live view was checked in a browser with the camera
+  mounted on the gripper (looking down at the jaws and the table).
 - On the arm with this version's packet timing (controller firmware ESP32 1.0.0 /
   AT32 1.0.2): firmware readout, battery, speed register (base turns at 147
   counts/s with speed 150, about 3x faster with 1500), 16 of 16 base moves
