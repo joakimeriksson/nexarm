@@ -90,10 +90,15 @@ Send `Content-Type: application/json`, and `X-Token: <token>` beyond localhost.
 Limits on the server, whatever the request says: servo positions are clamped
 to `SERVO_LIMITS`; coordinates outside `COORD_LIMITS` are refused; a
 coordinate move takes at least 10 ms per mm (and per degree of pitch, roll or
-claw) from the measured pose, at least 0.5 s, and 3 s while no pose is known;
+claw) from the measured pose, and from the last target if it was set in the
+past 10 s, at least 0.5 s, and 3 s while no pose is known;
 servo speed is capped at 1500 and acceleration at 120, as on the page. These
 are guesses, not measured limits. Camera: 404 when the camera is off, 503 when
-it is on but has no picture.
+it is on but has no picture (`/camera.jpg` waits up to 3 s for the first one).
+
+Cross-site requests are refused by `Host`/`Origin` and, for browsers that send
+it, `Sec-Fetch-Site`. In a browser without `Sec-Fetch-Site` (older Safari),
+another site's `<img>` could still switch the camera on, though not read it.
 
 ## Tested
 

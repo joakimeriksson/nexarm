@@ -95,10 +95,11 @@ try:
         check("z=1000 rejected", s == 400 and "outside" in d["error"], d)
         s, d = req("POST", "/api/cmd", {"type": "goto", "x": "nan", "y": 0, "z": 150}, J)
         check("NaN rejected", s == 400, d)
+        pose = req("GET", "/api/state")[1]["pose"]
         received.clear()
         req("POST", "/api/cmd", {"type": "goto", "x": -300, "y": 300, "z": 300, "pitch": 0, "roll": 0, "claw": -54, "ms": 0}, J); time.sleep(0.2)
         ms = int.from_bytes(bytes.fromhex(received[-1].replace(" ", ""))[17:19], "little") if received else None
-        want = int(max(math.dist((-300, 300, 300), (78, 0, 124)), math.dist((-300, 300, 300), (100, 0, 150))) * 10)
+        want = int(max(math.dist((-300, 300, 300), (pose["x"], pose["y"], pose["z"])), math.dist((-300, 300, 300), (100, 0, 150))) * 10)
         check("long move: ms=0 raised to 10 ms/mm", ms == want, (ms, want))
         req("POST", "/api/cmd", {"type": "motion", "speed": 3400, "acc": 254}, J)
         d = req("GET", "/api/state")[1]
