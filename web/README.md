@@ -87,6 +87,14 @@ Used by the page: `GET /api/state`, `POST /api/cmd` with JSON
 `{"type": "motion", "speed": 300, "acc": 20}`.
 Send `Content-Type: application/json`, and `X-Token: <token>` beyond localhost.
 
+Limits on the server, whatever the request says: servo positions are clamped
+to `SERVO_LIMITS`; coordinates outside `COORD_LIMITS` are refused; a
+coordinate move takes at least 10 ms per mm (and per degree of pitch, roll or
+claw) from the measured pose, at least 0.5 s, and 3 s while no pose is known;
+servo speed is capped at 1500 and acceleration at 120, as on the page. These
+are guesses, not measured limits. Camera: 404 when the camera is off, 503 when
+it is on but has no picture.
+
 ## Tested
 
 - On the arm (Linux, Ubuntu 22.04, Python 3.10, pyserial 3.5; servo firmware

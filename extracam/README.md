@@ -5,7 +5,7 @@ so it works for the kit's separate camera as well as the gripper camera.
 
 ```
 pip install opencv-python
-python3 extracam/extracam.py      # open http://localhost:8010
+python3 extracam/extracam.py      # open http://127.0.0.1:8010
 ```
 
 Options: `--http 8011` for another port; `--builtin` to also show the laptop's
@@ -19,7 +19,9 @@ Features:
 - A camera is opened only while its picture is viewed (paused when the tab is
   hidden) and released about 5 s after, so other programs can use it.
 - Only the page on this machine can read the cameras: requests must come from
-  `localhost` (Host/Origin check), so other websites can't read them.
+  `localhost` (Host/Origin check), so other websites can't read them. A
+  cross-site `<img>` is refused too (`Sec-Fetch-Site`), so another site can't
+  switch a camera on.
 
 Camera detection uses Linux sysfs (`/sys/class/video4linux`); it is best
 effort: a camera is skipped as built-in if its name contains "integrated",

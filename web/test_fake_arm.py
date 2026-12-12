@@ -4,7 +4,7 @@ Linux/macOS:
     python3 web/test_fake_arm.py web/server.py 8021              # localhost mode
     python3 web/test_fake_arm.py web/server.py 8022 127.0.0.2    # token mode (Linux)
 """
-import json, os, pty, struct, subprocess, sys, threading, time, tty, http.client
+import json, math, os, pty, struct, subprocess, sys, threading, time, tty, http.client
 
 SERVER = sys.argv[1]
 PORT = int(sys.argv[2])
@@ -95,6 +95,19 @@ try:
         check("z=1000 rejected", s == 400 and "outside" in d["error"], d)
         s, d = req("POST", "/api/cmd", {"type": "goto", "x": "nan", "y": 0, "z": 150}, J)
         check("NaN rejected", s == 400, d)
+        received.clear()
+        req("POST", "/api/cmd", {"type": "goto", "x": -300, "y": 300, "z": 300, "pitch": 0, "roll": 0, "claw": -54, "ms": 0}, J); time.sleep(0.2)
+        ms = int.from_bytes(bytes.fromhex(received[-1].replace(" ", ""))[17:19], "little") if received else None
+        want = int(max(math.dist((-300, 300, 300), (78, 0, 124)), math.dist((-300, 300, 300), (100, 0, 150))) * 10)
+        check("long move: ms=0 raised to 10 ms/mm", ms == want, (ms, want))
+        req("POST", "/api/cmd", {"type": "motion", "speed": 3400, "acc": 254}, J)
+        d = req("GET", "/api/state")[1]
+        check("speed/acc capped at the page's maxima", (d["speed"], d["acc"]) == (1500, 120), (d["speed"], d["acc"]))
+        req("POST", "/api/cmd", {"type": "motion", "speed": 300, "acc": 20}, J)
+        check("cross-site <img> blocked (Sec-Fetch-Site)", req("GET", "/camera.jpg", headers={"Sec-Fetch-Site": "cross-site"})[0] == 403)
+        check("same-site (other localhost port) blocked", req("GET", "/api/state", headers={"Sec-Fetch-Site": "same-site"})[0] == 403)
+        check("same-origin fetch allowed", req("GET", "/api/state", headers={"Sec-Fetch-Site": "same-origin"})[0] == 200)
+        check("camera off: both camera URLs 404", req("GET", "/camera.jpg")[0] == 404 and req("GET", "/camera.mjpg")[0] == 404)
         received.clear()
         req("POST", "/api/cmd", {"type": "servo", "id": 2, "pos": 4000}, J); time.sleep(0.2)
         pos = int.from_bytes(bytes.fromhex(received[-1].replace(" ", ""))[6:8], "little") if received else None

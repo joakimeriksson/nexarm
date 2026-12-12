@@ -168,7 +168,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _allowed(self):
         """Only this machine's own page: blocks other websites (cross-site
-        requests, DNS rebinding) from reading the cameras."""
+        requests, DNS rebinding) from reading the cameras. A cross-site <img>
+        sends no Origin but is marked by Sec-Fetch-Site, so it can't switch a
+        camera on either."""
+        if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+            return False
         local = {f"{h}:{HTTP_PORT}" for h in ("localhost", "127.0.0.1", "[::1]")}
         origin = self.headers.get("Origin")
         return self.headers.get("Host") in local and (
@@ -211,7 +215,10 @@ class Handler(BaseHTTPRequestHandler):
             if (w, h) not in RESOLUTIONS:
                 raise ValueError("unsupported resolution")
             with LOCK:
-                CAMS[c["id"]].want = (w, h)
+                cam = CAMS.get(c.get("id"))
+                if cam is None:
+                    return self._json({"ok": False, "error": "no such camera"}, 404)
+                cam.want = (w, h)
             self._json({"ok": True})
         except Exception as e:
             self._json({"ok": False, "error": str(e)}, 400)
@@ -229,7 +236,7 @@ def main():
     except OSError as e:
         raise SystemExit(f"Cannot use port {a.http} ({e.strerror}); try --http {a.http + 1}")
     threading.Thread(target=scan_loop, daemon=True).start()
-    print(f"extracam on http://localhost:{a.http}", flush=True)
+    print(f"extracam on http://127.0.0.1:{a.http}", flush=True)  # bound to IPv4 only
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

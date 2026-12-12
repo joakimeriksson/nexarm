@@ -28,6 +28,7 @@ Sources:
 import argparse
 import glob
 import json
+import math
 import os
 import secrets
 import struct
@@ -62,6 +63,14 @@ SERVO_LIMITS = {1: (800, 3300), 2: (1800, 3300), 3: (800, 2200),
 COORD_LIMITS = {"x": (-350, 350), "y": (-350, 350), "z": (20, 330),
                 "pitch": (-90, 90), "roll": (-180, 180), "claw": (-90, 90)}
 MOVE_MS = (500, 10000)
+# A coordinate move never runs faster than this, however small "ms" is: the
+# minimum time grows with the distance from the measured pose (and from the
+# last target while the arm may still be moving there). A guess, not measured.
+MS_PER_MM = 10          # at most 100 mm/s
+MS_PER_DEG = 10         # at most 100 deg/s for pitch, roll and claw
+MS_POSE_UNKNOWN = 3000  # minimum when no pose has been seen yet
+SPEED_MAX = 1500        # servo speed / acceleration caps, the same as the page's sliders
+ACC_MAX = 120
 PACKET_GAP = 0.02        # seconds between packets (measured, see Arm.send)
 
 
@@ -254,9 +263,9 @@ class Arm:
 
     def set_motion(self, speed=None, acc=None):
         if speed is not None:
-            self.state["speed"] = max(1, min(3400, int(speed)))  # never 0 (= unlimited)
+            self.state["speed"] = max(1, min(SPEED_MAX, int(_num(speed, "speed"))))  # never 0 (= unlimited)
         if acc is not None:
-            self.state["acc"] = max(1, min(254, int(acc)))       # never 0 (= no ramp)
+            self.state["acc"] = max(1, min(ACC_MAX, int(_num(acc, "acc"))))          # never 0 (= no ramp)
 
     def torque(self, on):
         self.target = None
@@ -287,11 +296,24 @@ class Arm:
             lo, hi = COORD_LIMITS[k]
             if not lo <= t[k] <= hi:
                 raise ValueError(f"{k}={t[k]:g} outside {lo}..{hi}")
-        ms = int(max(MOVE_MS[0], min(MOVE_MS[1], _num(ms, "ms"))))
+        ms = int(max(self.min_ms(t), min(MOVE_MS[1], _num(ms, "ms"))))
         r = {k: int(round(v)) for k, v in t.items()}
         self.send(pkt(BOARD, 0x08, struct.pack("<6hH", int(round(t["pitch"] * 10)), r["x"], r["y"],
                                                r["z"], r["roll"], r["claw"], ms)))
         self.target, self.target_t = t, time.time()
+
+    def min_ms(self, t):
+        """Shortest allowed time for a move to target t (see MS_PER_MM)."""
+        refs = [r for r in (self.state["pose"],
+                            self.target if self.target and time.time() - self.target_t < 10 else None) if r]
+        if not refs:
+            return MS_POSE_UNKNOWN
+        need = 0.0
+        for r in refs:
+            mm = math.dist((t["x"], t["y"], t["z"]), (r["x"], r["y"], r["z"]))
+            deg = max(abs(t[k] - r[k]) for k in ("pitch", "roll", "claw"))
+            need = max(need, mm * MS_PER_MM, deg * MS_PER_DEG)
+        return int(min(MOVE_MS[1], max(MOVE_MS[0], need)))
 
     def home(self, ms=2500):
         if not self.boot_pose:
@@ -328,8 +350,10 @@ class Camera:
         for d in sorted(glob.glob("/sys/class/video4linux/video*"),
                         key=lambda x: int(x.rsplit("video", 1)[1])):
             try:
-                name = open(d + "/name").read().strip()
-                index = open(d + "/index").read().strip()
+                with open(d + "/name") as fh:
+                    name = fh.read().strip()
+                with open(d + "/index") as fh:
+                    index = fh.read().strip()
             except OSError:
                 continue
             if index == "0" and not any(k in name.lower() for k in ("integrated", "built-in", "facetime")):
@@ -435,6 +459,10 @@ class Handler(BaseHTTPRequestHandler):
     def _allowed(self):
         """Block other websites (cross-site requests, DNS rebinding) and, beyond
         localhost, anyone without the start-up token."""
+        # A cross-site <img src=.../camera.jpg> sends no Origin, but browsers mark it
+        # with Sec-Fetch-Site; "same-site" would include other ports on localhost.
+        if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+            return False
         if TOKEN is not None:
             q = parse_qs(urlsplit(self.path).query)
             given = self.headers.get("X-Token") or (q.get("token") or [""])[0]
@@ -462,9 +490,11 @@ class Handler(BaseHTTPRequestHandler):
         elif not self._allowed():
             self._json({"error": "forbidden"}, 403)
         elif path == "/camera.jpg":
-            jpg = CAM.snapshot() if CAM else None
+            if CAM is None:
+                return self._json({"error": "camera disabled"}, 404)
+            jpg = CAM.snapshot()
             if jpg is None:
-                return self._json({"error": CAM.error if CAM else "camera disabled"}, 503)
+                return self._json({"error": CAM.error or "no picture yet"}, 503)
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(jpg)))
@@ -474,6 +504,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/camera.mjpg":  # for other clients; the page uses /camera.jpg
             if CAM is None:
                 return self._json({"error": "camera disabled"}, 404)
+            if CAM.snapshot() is None:  # don't hold a silent stream open with no camera
+                return self._json({"error": CAM.error or "no picture yet"}, 503)
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-store")
@@ -490,7 +522,8 @@ class Handler(BaseHTTPRequestHandler):
             st["home"] = ARM.boot_pose
             st["log"] = list(ARM.log)[-60:]
             st["camera"] = CAM.status() if CAM else {"enabled": False}
-            st["limits"] = {"servo": SERVO_LIMITS, "coord": COORD_LIMITS, "ms": MOVE_MS}
+            st["limits"] = {"servo": SERVO_LIMITS, "coord": COORD_LIMITS, "ms": MOVE_MS,
+                           "speed": SPEED_MAX, "acc": ACC_MAX, "ms_per_mm": MS_PER_MM}
             self._json(st)
         else:
             self._json({"error": "not found"}, 404)
