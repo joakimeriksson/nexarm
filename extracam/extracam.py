@@ -211,6 +211,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "not found"}, 404)
         try:
             c = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            if "id" not in c:
+                raise ValueError("missing camera id")
             w, h = int(c["w"]), int(c["h"])
             if (w, h) not in RESOLUTIONS:
                 raise ValueError("unsupported resolution")

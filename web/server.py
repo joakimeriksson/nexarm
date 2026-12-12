@@ -313,22 +313,28 @@ class Arm:
             mm = math.dist((t["x"], t["y"], t["z"]), (r["x"], r["y"], r["z"]))
             deg = max(abs(t[k] - r[k]) for k in ("pitch", "roll", "claw"))
             need = max(need, mm * MS_PER_MM, deg * MS_PER_DEG)
+        # Roll is compared linearly (180 -> -180 counts as 360 deg): conservative.
+        # Capped at MOVE_MS[1]: the longest diagonal in COORD_LIMITS (~1040 mm) then
+        # runs at ~104 mm/s, slightly above MS_PER_MM.
         return int(min(MOVE_MS[1], max(MOVE_MS[0], need)))
 
     def stop(self):
-        """Hold the arm where it is now, with torque on (unlike a torque release,
-        the arm doesn't drop). After a recent coordinate move the board may still
-        be interpolating, so send one absolute move (0x08) to the measured pose in
-        the shortest allowed time; otherwise set each servo's goal to its measured
-        position. Not yet tried on the arm: the reported pose lags the real one by
-        up to one status frame, so the arm may step back slightly."""
+        """Hold the arm where it is now. Unlike a torque release it doesn't make the
+        arm go limp; it doesn't change torque either, so after a release use Torque
+        on. After a recent coordinate move (goto, steps and Home all go through
+        goto) the board may still be interpolating, so send one absolute move (0x08)
+        to the measured pose in the shortest allowed time; otherwise set each
+        servo's goal to its measured position. The target is where the arm is, so
+        it is deliberately not clamped to the limits (that would move it). Needs
+        the status stream. Not yet tried on the arm: the reported pose lags the
+        real one by up to one status frame, so the arm may step back slightly."""
         pose, servos = self.state["pose"], self.state["servos"]
         if not pose or not servos:
             raise RuntimeError("pose unknown")
         if self.target and time.time() - self.target_t < MOVE_MS[1] / 1000 + 0.5:
-            self.send(pkt(BOARD, 0x08, struct.pack("<6hH", int(round(pose["pitch"] * 10)), pose["x"],
-                                                   pose["y"], pose["z"], pose["roll"], pose["claw"],
-                                                   MOVE_MS[0])))
+            r = {k: int(round(pose[k])) for k in ("x", "y", "z", "roll", "claw")}
+            self.send(pkt(BOARD, 0x08, struct.pack("<6hH", int(round(pose["pitch"] * 10)), r["x"], r["y"],
+                                                   r["z"], r["roll"], r["claw"], MOVE_MS[0])))
         else:
             for sid, pos in zip(range(1, 7), servos):
                 self.send(pkt(sid, 0x03, bytes([REG_GOAL_POS]) + struct.pack("<H", pos)))

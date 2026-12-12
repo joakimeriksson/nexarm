@@ -25,8 +25,10 @@ Features:
 - **Coordinate control**: X/Y/Z/pitch/roll/claw step buttons (arrow keys and
   PgUp/PgDn work too) and a "go to position" form
 - **Home**: returns to the pose the arm had when the server started
-- **Stop** (or Esc, anywhere on the page): holds the arm where it is, with
-  torque on, so it doesn't drop. After a coordinate move it sends one absolute
+- **Stop** (or Esc, anywhere on the page): holds the arm where it is. Unlike
+  Release torque it doesn't make the arm go limp; it doesn't change torque
+  either, so after a release use Torque on. It needs the live status stream (the
+  error shows as a message if there is none). After a coordinate move it sends one absolute
   move (0x08) to the measured pose in 0.5 s; after slider moves it sets each
   servo's goal to its measured position. The reported pose lags by up to one
   status frame, so the arm may step back slightly. Not yet tried on the arm.
