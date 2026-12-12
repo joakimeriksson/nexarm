@@ -26,6 +26,7 @@ h1{font-size:17px;margin:0;font-weight:650;letter-spacing:.2px}
 button{font:inherit;color:var(--fg);background:var(--btn);border:1px solid var(--line);border-radius:10px;
   padding:8px 14px;cursor:pointer;user-select:none;touch-action:manipulation}
 button:hover{background:var(--btn-h)} button:active{transform:translateY(1px)}
+button.stop{background:var(--bad);color:#fff;border-color:transparent;font-weight:600}
 button.primary{background:var(--accent);color:var(--accent-fg);border-color:transparent}
 button:disabled{opacity:.45;cursor:not-allowed}
 main{max-width:980px;margin:0 auto;padding:16px}
@@ -80,6 +81,7 @@ pre{margin:0;max-height:320px;overflow:auto;font-size:12px;background:var(--btn)
   <span class="pill" id="fw">fw –</span>
   <span class="spacer"></span>
   <button id="beep">Beep</button>
+  <button id="stop" class="stop" title="Hold the arm where it is (Esc)">Stop</button>
   <button id="torqueOff" title="Servos go limp: hold the arm first">Release torque</button>
   <button id="torqueOn">Torque on</button>
   <button class="primary" id="home">Home</button>
@@ -222,6 +224,8 @@ document.querySelectorAll("[data-incr]").forEach(b=>{
   const [axis,sign]=b.dataset.incr.split(",");
   b.onclick=()=>incr(axis,+sign);
 });
+// Esc stops the arm from anywhere on the page, also while a field has focus.
+document.addEventListener("keydown",e=>{ if(e.key==="Escape" && !e.repeat){ e.preventDefault(); cmd({type:"stop"}); } });
 document.addEventListener("keydown",e=>{
   if($("tab-coords").hidden || ["INPUT","SELECT","TEXTAREA"].includes(e.target.tagName)) return;
   const m={ArrowUp:["dx",1],ArrowDown:["dx",-1],ArrowLeft:["dy",1],ArrowRight:["dy",-1],PageUp:["dz",1],PageDown:["dz",-1]}[e.key];
@@ -232,6 +236,7 @@ $("fill").onclick=()=>{ if(!state?.pose) return; const p=state.pose;
 $("go").onclick=()=>cmd({type:"goto",x:+$("gx").value,y:+$("gy").value,z:+$("gz").value,
   pitch:+$("gp").value,roll:+$("gr").value,claw:+$("gc").value,ms:+$("gt").value});
 $("home").onclick=()=>cmd({type:"home"});
+$("stop").onclick=()=>cmd({type:"stop"});
 $("beep").onclick=()=>cmd({type:"beep"});
 $("torqueOff").onclick=()=>{ if(confirm("Release torque? The arm will go limp and can fall. Hold it first.")) cmd({type:"torque",on:false}); };
 $("torqueOn").onclick=()=>cmd({type:"torque",on:true});

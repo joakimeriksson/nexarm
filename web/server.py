@@ -28,6 +28,7 @@ Sources:
 import argparse
 import glob
 import json
+import math
 import os
 import secrets
 import struct
@@ -62,6 +63,17 @@ SERVO_LIMITS = {1: (800, 3300), 2: (1800, 3300), 3: (800, 2200),
 COORD_LIMITS = {"x": (-350, 350), "y": (-350, 350), "z": (20, 330),
                 "pitch": (-90, 90), "roll": (-180, 180), "claw": (-90, 90)}
 MOVE_MS = (500, 10000)
+# A coordinate move never runs faster than this, however small "ms" is: the
+# minimum time grows with the distance from the measured pose (and from the
+# last target while the arm may still be moving there). A guess, not measured.
+MS_PER_MM = 10          # at most 100 mm/s
+MS_PER_DEG = 10         # at most 100 deg/s for pitch, roll and claw
+MS_POSE_UNKNOWN = 3000  # minimum when no pose has been seen yet
+STOP_MAX_AGE = 0.5      # s; Stop refuses an older pose. Status frames come "several times
+                        # per second" (NEXARM.md, measured); raise this if the arm's rate is lower.
+TARGET_RECENT = 10.5    # s a coordinate target counts as possibly still moving (MOVE_MS cap + 0.5)
+SPEED_MAX = 1500        # servo speed / acceleration caps, the same as the page's sliders
+ACC_MAX = 120
 PACKET_GAP = 0.02        # seconds between packets (measured, see Arm.send)
 
 
@@ -254,9 +266,9 @@ class Arm:
 
     def set_motion(self, speed=None, acc=None):
         if speed is not None:
-            self.state["speed"] = max(1, min(3400, int(speed)))  # never 0 (= unlimited)
+            self.state["speed"] = max(1, min(SPEED_MAX, int(_num(speed, "speed"))))  # never 0 (= unlimited)
         if acc is not None:
-            self.state["acc"] = max(1, min(254, int(acc)))       # never 0 (= no ramp)
+            self.state["acc"] = max(1, min(ACC_MAX, int(_num(acc, "acc"))))          # never 0 (= no ramp)
 
     def torque(self, on):
         self.target = None
@@ -287,11 +299,59 @@ class Arm:
             lo, hi = COORD_LIMITS[k]
             if not lo <= t[k] <= hi:
                 raise ValueError(f"{k}={t[k]:g} outside {lo}..{hi}")
-        ms = int(max(MOVE_MS[0], min(MOVE_MS[1], _num(ms, "ms"))))
+        ms = int(max(self.min_ms(t), min(MOVE_MS[1], _num(ms, "ms"))))
         r = {k: int(round(v)) for k, v in t.items()}
         self.send(pkt(BOARD, 0x08, struct.pack("<6hH", int(round(t["pitch"] * 10)), r["x"], r["y"],
                                                r["z"], r["roll"], r["claw"], ms)))
         self.target, self.target_t = t, time.time()
+
+    def min_ms(self, t):
+        """Shortest allowed time for a move to target t (see MS_PER_MM)."""
+        refs = [r for r in (self.state["pose"],
+                            self.target if self.target and time.time() - self.target_t < TARGET_RECENT else None) if r]
+        if not refs:
+            return MS_POSE_UNKNOWN
+        need = 0.0
+        for r in refs:
+            mm = math.dist((t["x"], t["y"], t["z"]), (r["x"], r["y"], r["z"]))
+            deg = max(abs(t[k] - r[k]) for k in ("pitch", "roll", "claw"))
+            need = max(need, mm * MS_PER_MM, deg * MS_PER_DEG)
+        # Roll is compared linearly (180 -> -180 counts as 360 deg): conservative.
+        # Capped at MOVE_MS[1]: the longest diagonal in COORD_LIMITS (~1040 mm) then
+        # runs at ~104 mm/s, slightly above MS_PER_MM.
+        return int(min(MOVE_MS[1], max(MOVE_MS[0], need)))
+
+    def stop(self):
+        """Hold the arm where it is now. Unlike a torque release it doesn't make the
+        arm go limp; it doesn't change torque either, so after a release use Torque
+        on. After a recent coordinate move (goto, steps and Home all go through
+        goto) the board may still be interpolating, so send one absolute move (0x08)
+        to the measured pose in the shortest allowed time; otherwise set each
+        servo's goal to its measured position. The target is where the arm is, so
+        it is deliberately not clamped to the limits (that would move it).
+        Needs a fresh status frame: an old pose could mean a fast jump back.
+        Assumptions, not yet checked on the arm: a new 0x08 replaces a move the
+        board is still interpolating, and a goal-position write alone holds a
+        servo. The reported pose lags by up to one status frame, so the arm may
+        step back slightly."""
+        pose, servos = self.state["pose"], self.state["servos"]
+        if not pose or not servos:
+            raise RuntimeError("pose unknown")
+        age = time.time() - self.state["status_t"]
+        if age > STOP_MAX_AGE:
+            raise RuntimeError(f"no fresh pose ({age:.1f} s old): not stopping blind; "
+                               "use Release torque if the arm must stop")
+        if self.target and time.time() - self.target_t < TARGET_RECENT:
+            r = {k: int(round(pose[k])) for k in ("x", "y", "z", "roll", "claw")}
+            self.send(pkt(BOARD, 0x08, struct.pack("<6hH", int(round(pose["pitch"] * 10)), r["x"], r["y"],
+                                                   r["z"], r["roll"], r["claw"], MOVE_MS[0])))
+        else:
+            # Goal writes only, no acc/speed first: the goal is where the servo
+            # already is, so its speed setting hardly matters, and 6 packets
+            # (~120 ms) stop sooner than 18.
+            for sid, pos in zip(range(1, 7), servos):
+                self.send(pkt(sid, 0x03, bytes([REG_GOAL_POS]) + struct.pack("<H", pos)))
+        self.target = None
 
     def home(self, ms=2500):
         if not self.boot_pose:
@@ -328,8 +388,10 @@ class Camera:
         for d in sorted(glob.glob("/sys/class/video4linux/video*"),
                         key=lambda x: int(x.rsplit("video", 1)[1])):
             try:
-                name = open(d + "/name").read().strip()
-                index = open(d + "/index").read().strip()
+                with open(d + "/name") as fh:
+                    name = fh.read().strip()
+                with open(d + "/index") as fh:
+                    index = fh.read().strip()
             except OSError:
                 continue
             if index == "0" and not any(k in name.lower() for k in ("integrated", "built-in", "facetime")):
@@ -435,6 +497,10 @@ class Handler(BaseHTTPRequestHandler):
     def _allowed(self):
         """Block other websites (cross-site requests, DNS rebinding) and, beyond
         localhost, anyone without the start-up token."""
+        # A cross-site <img src=.../camera.jpg> sends no Origin, but browsers mark it
+        # with Sec-Fetch-Site; "same-site" would include other ports on localhost.
+        if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+            return False
         if TOKEN is not None:
             q = parse_qs(urlsplit(self.path).query)
             given = self.headers.get("X-Token") or (q.get("token") or [""])[0]
@@ -462,9 +528,11 @@ class Handler(BaseHTTPRequestHandler):
         elif not self._allowed():
             self._json({"error": "forbidden"}, 403)
         elif path == "/camera.jpg":
-            jpg = CAM.snapshot() if CAM else None
+            if CAM is None:
+                return self._json({"error": "camera disabled"}, 404)
+            jpg = CAM.snapshot()
             if jpg is None:
-                return self._json({"error": CAM.error if CAM else "camera disabled"}, 503)
+                return self._json({"error": CAM.error or "no picture yet"}, 503)
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(jpg)))
@@ -474,6 +542,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/camera.mjpg":  # for other clients; the page uses /camera.jpg
             if CAM is None:
                 return self._json({"error": "camera disabled"}, 404)
+            # Probe first (this switches the camera on and waits up to 3 s for a frame),
+            # so a camera that delivers nothing gets a 503, not a silent stream.
+            if CAM.snapshot() is None:
+                return self._json({"error": CAM.error or "no picture yet"}, 503)
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-store")
@@ -490,7 +562,8 @@ class Handler(BaseHTTPRequestHandler):
             st["home"] = ARM.boot_pose
             st["log"] = list(ARM.log)[-60:]
             st["camera"] = CAM.status() if CAM else {"enabled": False}
-            st["limits"] = {"servo": SERVO_LIMITS, "coord": COORD_LIMITS, "ms": MOVE_MS}
+            st["limits"] = {"servo": SERVO_LIMITS, "coord": COORD_LIMITS, "ms": MOVE_MS,
+                           "speed": SPEED_MAX, "acc": ACC_MAX, "ms_per_mm": MS_PER_MM}
             self._json(st)
         else:
             self._json({"error": "not found"}, 404)
@@ -520,6 +593,8 @@ class Handler(BaseHTTPRequestHandler):
                 ARM.goto(**c)
             elif t == "home":
                 ARM.home()
+            elif t == "stop":
+                ARM.stop()
             elif t == "beep":
                 ARM.beep()
             elif t == "torque":

@@ -58,7 +58,11 @@ function makeTile(c){
   for(const [w,h] of resolutions){ const o=document.createElement("option"); o.value=`${w}x${h}`; o.textContent=`${w}×${h}`; sel.appendChild(o); }
   sel.value=`${c.want[0]}x${c.want[1]}`;
   sel.onchange=async()=>{ const [w,h]=sel.value.split("x").map(Number);
-    await fetch("/api/resolution",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:c.id,w,h})}); };
+    const prev=`${c.want[0]}x${c.want[1]}`;
+    try{ const r=await fetch("/api/resolution",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:c.id,w,h})});
+      if(!r.ok) throw new Error((await r.json().catch(()=>({}))).error||`HTTP ${r.status}`);
+      c.want=[w,h];
+    }catch(e){ sel.value=prev; t.msg.textContent=`Resolution not changed: ${e.message}`; } };
   el.querySelector(".view").onclick=()=>{ const v=el.querySelector(".view");
     document.fullscreenElement?document.exitFullscreen():v.requestFullscreen(); };
   el.querySelector(".snap").onclick=()=>{ if(!t.url) return; const a=document.createElement("a");
