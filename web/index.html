@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NexArm Control</title>
+<style>
+:root{
+  --bg:#f4f5f7; --card:#ffffff; --fg:#1b1f24; --muted:#6b7280; --line:#e3e6ea;
+  --accent:#2563eb; --accent-fg:#fff; --ok:#16a34a; --warn:#d97706; --bad:#dc2626;
+  --btn:#eef1f5; --btn-h:#e2e7ee;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#0f1115; --card:#181b21; --fg:#e7e9ee; --muted:#9aa3af; --line:#2a2f38;
+    --accent:#3b82f6; --btn:#232831; --btn-h:#2d333e; }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);
+  display:flex;align-items:center;gap:12px;padding:10px 16px;flex-wrap:wrap}
+h1{font-size:17px;margin:0;font-weight:650;letter-spacing:.2px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:var(--btn);font-size:13px;color:var(--muted)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--bad)}
+.dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)}
+.spacer{flex:1}
+button{font:inherit;color:var(--fg);background:var(--btn);border:1px solid var(--line);border-radius:10px;
+  padding:8px 14px;cursor:pointer;user-select:none;touch-action:manipulation}
+button:hover{background:var(--btn-h)} button:active{transform:translateY(1px)}
+button.primary{background:var(--accent);color:var(--accent-fg);border-color:transparent}
+button:disabled{opacity:.45;cursor:not-allowed}
+main{max-width:980px;margin:0 auto;padding:16px}
+.tabs{display:flex;gap:6px;margin-bottom:14px}
+.tabs button{border-radius:999px}
+.tabs button.on{background:var(--accent);color:var(--accent-fg);border-color:transparent}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+.card h2{font-size:14px;margin:0 0 12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.6px}
+.pose{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.pose div{background:var(--btn);border-radius:10px;padding:8px 10px}
+.pose b{display:block;font-size:19px;font-variant-numeric:tabular-nums}
+.pose span{font-size:12px;color:var(--muted)}
+.srow{display:grid;grid-template-columns:130px 1fr 64px;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.srow:last-child{border-bottom:0}
+.srow label{font-weight:600}.srow small{display:block;color:var(--muted);font-weight:400}
+.srow output{text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}
+input[type=range]{width:100%;accent-color:var(--accent);height:28px}
+.pads{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+.pad{display:grid;grid-template-columns:repeat(3,60px);grid-template-rows:repeat(3,52px);gap:6px;justify-content:center}
+.pad button{padding:0;font-weight:650}
+.pad .c{grid-column:2;grid-row:2;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px}
+.pair{display:flex;flex-direction:column;gap:6px;align-items:stretch}
+.pair .lbl{text-align:center;color:var(--muted);font-size:13px}
+.pair button{height:52px;font-weight:650}
+.opts{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:14px;color:var(--muted);font-size:14px}
+select,input[type=number]{font:inherit;color:var(--fg);background:var(--btn);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+input[type=number]{width:84px}
+.goto{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+.goto label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:3px}
+pre{margin:0;max-height:320px;overflow:auto;font-size:12px;background:var(--btn);padding:10px;border-radius:10px;white-space:pre-wrap}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--bad);color:#fff;padding:8px 14px;border-radius:10px;display:none;max-width:90vw}
+.hint{color:var(--muted);font-size:13px;margin:8px 0 0}
+.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start;margin-bottom:14px}
+.top .card{margin-bottom:0}
+.cam{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:4/3}
+.cam img{width:100%;height:100%;object-fit:contain;display:block}
+.cam p{position:absolute;inset:0;margin:0;display:flex;align-items:center;justify-content:center;color:#bbb;font-size:14px;text-align:center;padding:12px}
+.cam p[hidden]{display:none}
+@media (max-width:820px){ .top{grid-template-columns:1fr} }
+@media (max-width:640px){
+  .pose{grid-template-columns:repeat(3,1fr)}
+  .srow{grid-template-columns:96px 1fr 52px;gap:8px}
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>NexArm</h1>
+  <span class="pill"><span class="dot" id="dot"></span><span id="conn">connecting…</span></span>
+  <span class="pill" id="batt">🔋 –</span>
+  <span class="pill" id="mode">mode –</span>
+  <span class="pill" id="fw">fw –</span>
+  <span class="spacer"></span>
+  <button id="beep">Beep</button>
+  <button id="torqueOff" title="Servos go limp: hold the arm first">Release torque</button>
+  <button id="torqueOn">Torque on</button>
+  <button class="primary" id="home">Home</button>
+</header>
+
+<main>
+  <div class="top">
+  <div class="card" id="camCard">
+    <h2>Camera <span id="camDev" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h2>
+    <div class="cam"><img id="cam" alt="Arm camera"><p id="camMsg">Starting camera…</p></div>
+  </div>
+  <div class="card">
+    <h2>Live pose</h2>
+    <div class="pose">
+      <div><span>X (mm)</span><b id="px">–</b></div>
+      <div><span>Y (mm)</span><b id="py">–</b></div>
+      <div><span>Z (mm)</span><b id="pz">–</b></div>
+      <div><span>Pitch (°)</span><b id="pp">–</b></div>
+      <div><span>Roll</span><b id="pr">–</b></div>
+      <div><span>Claw</span><b id="pc">–</b></div>
+    </div>
+  </div>
+  </div>
+
+  <div class="tabs">
+    <button data-tab="sliders" class="on">Slider control</button>
+    <button data-tab="coords">Coordinate control</button>
+    <button data-tab="log">Log</button>
+  </div>
+
+  <section id="tab-sliders" class="card">
+    <h2>Servos (raw 0–4095, 2048 = centre)</h2>
+    <div class="opts">
+      <label>Servo speed <input type="range" id="speed" min="50" max="1500" step="50" value="300" style="width:160px;height:auto"> <output id="speedV">300</output></label>
+      <label>Acceleration <input type="range" id="acc" min="5" max="120" step="5" value="20" style="width:120px;height:auto"> <output id="accV">20</output></label>
+    </div>
+    <div id="sliders"></div>
+    <p class="hint">Sliders follow the arm while you are not dragging. Ranges are deliberately limited around the home pose and enforced by the server; edit <code>SERVO_LIMITS</code> in server.py to widen them.</p>
+  </section>
+
+  <section id="tab-coords" class="card" hidden>
+    <h2>Gripper position</h2>
+    <div class="opts">
+      <label>Step <select id="step"><option>5</option><option selected>10</option><option>20</option><option>40</option></select> mm / °</label>
+      <label>Move time <select id="ms"><option>500</option><option selected>1000</option><option>2000</option></select> ms</label>
+      <span>Keys: ←→ = Y, ↑↓ = X, PgUp/PgDn = Z</span>
+    </div>
+    <div class="pads">
+      <div class="pad">
+        <button style="grid-column:2;grid-row:1" data-incr="dx,1">X+</button>
+        <button style="grid-column:1;grid-row:2" data-incr="dy,1">Y+</button>
+        <div class="c">X / Y</div>
+        <button style="grid-column:3;grid-row:2" data-incr="dy,-1">Y−</button>
+        <button style="grid-column:2;grid-row:3" data-incr="dx,-1">X−</button>
+      </div>
+      <div class="pair"><span class="lbl">Height</span><button data-incr="dz,1">Z+ ▲</button><button data-incr="dz,-1">Z− ▼</button></div>
+      <div class="pair"><span class="lbl">Pitch</span><button data-incr="dpitch,1">Pitch +</button><button data-incr="dpitch,-1">Pitch −</button></div>
+      <div class="pair"><span class="lbl">Roll</span><button data-incr="droll,1">Roll +</button><button data-incr="droll,-1">Roll −</button></div>
+      <div class="pair"><span class="lbl">Claw</span><button data-incr="dclaw,1">Claw +</button><button data-incr="dclaw,-1">Claw −</button></div>
+    </div>
+  </section>
+
+  <section id="tab-coords2" class="card" hidden>
+    <h2>Go to position</h2>
+    <div class="goto">
+      <label>X <input type="number" id="gx"></label>
+      <label>Y <input type="number" id="gy"></label>
+      <label>Z <input type="number" id="gz"></label>
+      <label>Pitch ° <input type="number" id="gp" step="0.1"></label>
+      <label>Roll <input type="number" id="gr"></label>
+      <label>Claw <input type="number" id="gc"></label>
+      <label>Time ms <input type="number" id="gt" value="2000" min="500" max="10000" step="100"></label>
+      <button id="fill">Use current</button>
+      <button class="primary" id="go">Go</button>
+    </div>
+  </section>
+
+  <section id="tab-log" class="card" hidden>
+    <h2>Arm log</h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+// Servo sliders: [id, name, part]. Ranges come from the server (SERVO_LIMITS in server.py).
+const SERVOS = [
+  [1, "Servo 1", "Base rotation"],
+  [2, "Servo 2", "Shoulder"],
+  [3, "Servo 3", "Elbow"],
+  [4, "Servo 4", "Wrist pitch"],
+  [5, "Servo 5", "Wrist roll"],
+  [6, "Servo 6", "Gripper"],
+];
+const $ = id => document.getElementById(id);
+let state = null, dragging = {}, lastSent = {}, limitsSet = false;
+// When the server runs beyond localhost it prints a URL with ?token=...; send it along.
+const TOKEN = new URLSearchParams(location.search).get("token");
+const AUTH = TOKEN ? {"X-Token": TOKEN} : {};
+
+function toast(msg){ const t=$("toast"); t.textContent=msg; t.style.display="block"; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display="none",3500); }
+async function cmd(body){
+  try{
+    const r = await fetch("/api/cmd",{method:"POST",headers:{"Content-Type":"application/json",...AUTH},body:JSON.stringify(body)});
+    const j = await r.json(); if(!j.ok) toast(j.error||"command failed");
+  }catch(e){ toast("server not reachable"); }
+}
+
+// ---- sliders ----
+const sl = $("sliders");
+for (const [id,name,part] of SERVOS){
+  const row = document.createElement("div"); row.className="srow";
+  row.innerHTML = `<label>${name}<small>${part}</small></label>
+    <input type="range" min="0" max="4095" step="1" id="s${id}" disabled>
+    <output id="o${id}">–</output>`;
+  sl.appendChild(row);
+  const r = row.querySelector("input");
+  const send = () => { const v=+r.value; if(lastSent[id]!==v){ lastSent[id]=v; cmd({type:"servo",id,pos:v}); } };
+  let timer=null;
+  r.addEventListener("pointerdown",()=>dragging[id]=true);
+  r.addEventListener("input",()=>{ dragging[id]=true; $("o"+id).textContent=r.value; if(!timer) timer=setTimeout(()=>{timer=null;send();},80); });
+  r.addEventListener("change",()=>{ send(); setTimeout(()=>dragging[id]=false,800); });
+}
+
+// ---- tabs ----
+document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{
+  document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("on",x===b));
+  const t=b.dataset.tab;
+  $("tab-sliders").hidden = t!=="sliders";
+  $("tab-coords").hidden = $("tab-coords2").hidden = t!=="coords";
+  $("tab-log").hidden = t!=="log";
+});
+
+// ---- coordinate buttons ----
+function incr(axis, sign){
+  const step=+$("step").value, ms=+$("ms").value;
+  cmd({type:"incr", [axis]: sign*step, ms});
+}
+document.querySelectorAll("[data-incr]").forEach(b=>{
+  const [axis,sign]=b.dataset.incr.split(",");
+  b.onclick=()=>incr(axis,+sign);
+});
+document.addEventListener("keydown",e=>{
+  if($("tab-coords").hidden || ["INPUT","SELECT","TEXTAREA"].includes(e.target.tagName)) return;
+  const m={ArrowUp:["dx",1],ArrowDown:["dx",-1],ArrowLeft:["dy",1],ArrowRight:["dy",-1],PageUp:["dz",1],PageDown:["dz",-1]}[e.key];
+  if(m){ e.preventDefault(); if(!e.repeat) incr(...m); }
+});
+$("fill").onclick=()=>{ if(!state?.pose) return; const p=state.pose;
+  $("gx").value=p.x; $("gy").value=p.y; $("gz").value=p.z; $("gp").value=p.pitch; $("gr").value=p.roll; $("gc").value=p.claw; };
+$("go").onclick=()=>cmd({type:"goto",x:+$("gx").value,y:+$("gy").value,z:+$("gz").value,
+  pitch:+$("gp").value,roll:+$("gr").value,claw:+$("gc").value,ms:+$("gt").value});
+$("home").onclick=()=>cmd({type:"home"});
+$("beep").onclick=()=>cmd({type:"beep"});
+$("torqueOff").onclick=()=>{ if(confirm("Release torque? The arm will go limp and can fall. Hold it first.")) cmd({type:"torque",on:false}); };
+$("torqueOn").onclick=()=>cmd({type:"torque",on:true});
+for (const k of ["speed","acc"]){
+  const el=$(k); el.oninput=()=>$(k+"V").textContent=el.value;
+  el.onchange=()=>cmd({type:"motion",[k]:+el.value});
+}
+
+// ---- camera: fetch one JPEG at a time (robust against dropped connections) ----
+// Paused while the tab is hidden, so the server can release the camera.
+const cam=$("cam"); let camUrl=null, camTimer=null, camOn=true, camBusy=false;
+async function camLoop(){
+  camTimer=null; if(camBusy) return; camBusy=true; let wait=70;
+  try{
+    const r=await fetch("/camera.jpg?t="+Date.now(),{cache:"no-store",headers:AUTH});
+    if(r.ok){
+      const url=URL.createObjectURL(await r.blob());
+      cam.src=url; if(camUrl) URL.revokeObjectURL(camUrl); camUrl=url;
+      $("camMsg").hidden=true;
+    } else {
+      const j=await r.json().catch(()=>({}));
+      if(j.error==="camera disabled"){ camOn=false; camBusy=false; $("camCard").hidden=true; return; }
+      $("camMsg").hidden=false; $("camMsg").textContent=j.error||"No camera picture"; wait=1500;
+    }
+  }catch(e){ $("camMsg").hidden=false; $("camMsg").textContent="Server not reachable"; wait=2000; }
+  camBusy=false;
+  if(camOn && !document.hidden && !camTimer) camTimer=setTimeout(camLoop, wait);
+}
+document.addEventListener("visibilitychange",()=>{ if(camOn && !document.hidden && !camTimer) camLoop(); });
+camLoop();
+
+// ---- live state ----
+async function poll(){
+  try{
+    const r=await fetch("/api/state",{headers:AUTH});
+    if(r.status===403){ $("dot").className="dot"; $("conn").textContent="forbidden (token?)"; setTimeout(poll,2000); return; }
+    state=await r.json();
+    if(!limitsSet && state.limits){ limitsSet=true;
+      for(const [id] of SERVOS){ const [lo,hi]=state.limits.servo[id]; const el=$("s"+id); el.min=lo; el.max=hi; el.disabled=false; } }
+    const dot=$("dot");
+    dot.className="dot"+(state.ready?" ok":state.connected?" warn":"");
+    $("conn").textContent=state.ready?"connected":state.connected?"booting…":"no USB";
+    $("batt").textContent="🔋 "+(state.battery_mV?(state.battery_mV/1000).toFixed(2)+" V":"–");
+    $("mode").textContent="BT: "+(state.bt_mode||"–");
+    $("fw").textContent="fw "+(state.firmware||"–");
+    const c=state.camera||{};
+    if(!c.enabled){ camOn=false; $("camCard").hidden=true; }
+    else $("camDev").textContent=c.device?"· "+c.device:"";
+    // Movement needs a live arm; torque buttons only need the serial port (emergency release).
+    document.querySelectorAll("button:not(.tabs button)").forEach(b=>{
+      if(b.id==="fill") return;
+      b.disabled = (b.id==="torqueOff"||b.id==="torqueOn") ? !state.connected : !state.ready; });
+    if(state.pose){ const p=state.pose;
+      $("px").textContent=p.x; $("py").textContent=p.y; $("pz").textContent=p.z;
+      $("pp").textContent=p.pitch.toFixed(1); $("pr").textContent=p.roll; $("pc").textContent=p.claw; }
+    if(state.servos) SERVOS.forEach(([id],k)=>{
+      if(dragging[id]) return;
+      $("s"+id).value=state.servos[k]; $("o"+id).textContent=state.servos[k];
+    });
+    if(!$("tab-log").hidden){ const L=$("log"); const atEnd=L.scrollTop+L.clientHeight>=L.scrollHeight-5;
+      L.textContent=state.log.join("\n"); if(atEnd) L.scrollTop=L.scrollHeight; }
+  }catch(e){ $("dot").className="dot"; $("conn").textContent="server offline"; $("torqueOff").disabled=true; }
+  setTimeout(poll,200);
+}
+poll();
+</script>
+</body>
+</html>
